@@ -37,11 +37,13 @@ public struct History: Sendable {
     public let branches: [Branch]
     public let email: String?
     public let shallow: Bool
+    let currentBranch: String?
 
-    public init(commits: [Commit], branches: [Branch], email: String?, shallow: Bool) {
+    public init(commits: [Commit], branches: [Branch], email: String?, shallow: Bool, currentBranch: String? = nil) {
         self.commits = commits
         self.branches = branches
         self.email = email
         self.shallow = shallow
+        self.currentBranch = currentBranch
     }
 }

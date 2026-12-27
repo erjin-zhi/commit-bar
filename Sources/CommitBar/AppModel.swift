@@ -246,9 +246,11 @@ final class AppModel {
     }
 
     func setBranch(_ value: String?) {
+        let inRecords = tab == .log
+        if inRecords && branch == value { return }
         branch = value
-        tab = .overview
-        reload()
+        if !inRecords { tab = .overview }
+        reload(keepingSlice: inRecords)
     }
 
     func show(_ filter: Slice? = nil) {
@@ -260,9 +262,9 @@ final class AppModel {
         if let data = try? JSONEncoder().encode(prefs) { defaults.set(data, forKey: key) }
     }
 
-    private func reload() {
+    private func reload(keepingSlice: Bool = false) {
         save()
-        slice = nil
+        if !keepingSlice { slice = nil }
         pendingStats = prefs.projects.isEmpty ? nil : (report?.stats ?? pendingStats)
         report = nil
         updated = nil

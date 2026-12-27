@@ -42,7 +42,7 @@ struct Details: View {
                 }
             }
         case .log:
-            Records(report: report, slice: model.slice, clear: { model.show() })
+            Records(report: report, slice: model.slice, clear: { model.show() }, filter: model.setBranch)
         }
     }
 }
@@ -83,6 +83,7 @@ private struct Records: View {
     let report: Report
     let slice: Slice?
     let clear: () -> Void
+    let filter: (String?) -> Void
     @State private var limit = 100
 
     private var selection: [Commit] {
@@ -113,25 +114,7 @@ private struct Records: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
                         ForEach(records.prefix(limit)) { commit in
-                            Divider()
-                            HStack {
-                                CommitSymbol(commit: commit)
-                                Text(commit.title.isEmpty ? "（无标题）" : commit.title)
-                                    .lineLimit(2).font(.callout.weight(.medium))
-                                Spacer()
-                                CopyHash(commit: commit)
-                            }
-                            .help(commit.title)
-                            HStack(spacing: 8) {
-                                Text(Stamp.dateTime.string(from: commit.date)).monospacedDigit().fixedSize()
-                                    .help(Stamp.full.string(from: commit.date))
-                                if let name = report.origins[commit.id] {
-                                    Text(name).foregroundStyle(palette.ink).help(name)
-                                }
-                                Text(commit.author).help(commit.email)
-                            }
-                            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                            .padding(.leading, 24)
+                            RecordRow(commit: commit, report: report, filter: filter)
                         }
                         if limit < records.count {
                             Button("再看 100 条") { limit += 100 }.frame(maxWidth: .infinity)
@@ -139,6 +122,87 @@ private struct Records: View {
                     }
                 }
             }
+        }
+    }
+}
+
+private struct RecordRow: View {
+    @Environment(\.palette) private var palette
+    let commit: Commit
+    let report: Report
+    let filter: (String?) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Divider().padding(.bottom, 3)
+            HStack {
+                CommitSymbol(commit: commit)
+                Text(commit.title.isEmpty ? "（无标题）" : commit.title)
+                    .lineLimit(2).font(.callout.weight(.medium))
+                Spacer()
+                CopyHash(commit: commit)
+            }
+            .help(commit.title)
+            HStack(spacing: 7) {
+                Text(Stamp.dateTime.string(from: commit.date)).monospacedDigit().fixedSize()
+                    .help(Stamp.full.string(from: commit.date))
+                if let origin = report.origins[commit.id] {
+                    Text(origin).truncationMode(.middle).foregroundStyle(palette.ink).help(origin)
+                }
+                Text(commit.author).help("\(commit.author) · \(commit.email)")
+                Spacer(minLength: 0)
+                BranchBadge(names: report.stats.branchNames(containing: commit.id),
+                            selected: report.branch, filter: filter)
+            }
+            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            .padding(.leading, 24)
+        }
+    }
+}
+
+private struct BranchBadge: View {
+    @Environment(\.palette) private var palette
+    @Environment(\.panelWidth) private var width
+    let names: [String]
+    let selected: String?
+    let filter: (String?) -> Void
+
+    var body: some View {
+        if let first = names.first {
+            // In a combined report the repository is already shown on the left.
+            let label = first.components(separatedBy: " / ").last ?? first
+            Menu {
+                Text("包含此提交的分支 · \(names.count)")
+                ForEach(names, id: \.self) { name in
+                    Button { filter(name) } label: {
+                        if name == selected { Label(name, systemImage: "checkmark") }
+                        else { Text(name) }
+                    }
+                }
+                if selected != nil {
+                    Divider()
+                    Button("全部分支") { filter(nil) }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.triangle.branch")
+                    Text(label).truncationMode(.middle)
+                    if names.count > 1 {
+                        Text("+\(names.count - 1)").monospacedDigit().fixedSize()
+                    }
+                    Image(systemName: "chevron.down").font(.system(size: 7, weight: .bold)).opacity(0.75)
+                }
+                .font(.system(size: 10.5, weight: .medium))
+                .foregroundStyle(palette.ink)
+                .padding(.horizontal, 7).frame(height: 19)
+                .background(palette.ink.opacity(0.11), in: Capsule())
+                .contentShape(.capsule)
+                .hoverLight()
+            }
+            .menuStyle(.button).buttonStyle(MotionButtonStyle()).menuIndicator(.hidden)
+            .frame(minWidth: names.count > 1 ? 94 : 73, maxWidth: width * 0.37, alignment: .trailing)
+            .help("包含此提交的分支 · \(first)\n点击查看全部并筛选记录")
+            .accessibilityLabel("包含此提交的分支，\(first)，共 \(names.count) 个")
         }
     }
 }

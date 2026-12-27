@@ -30,6 +30,7 @@ public struct Statistics: Sendable {
     private let earlierWallRecords: [Date: [Commit]]
     public let hours: [Int]
     public let branches: [BranchCount]
+    private let membership: BranchMembership
     public let today: Int
     public let lifetime: Int
 
@@ -64,7 +65,13 @@ public struct Statistics: Sendable {
         let eligible = history.commits.indices.map {
             matches[$0] && history.commits[$0].date >= (start ?? .distantPast)
         }
-        let reach = Self.reachability(history, sources: branchHistories, eligible: eligible, selected: branch)
+        var membership = BranchMembership(selected: branch)
+        for i in history.commits.indices where matches[i] && (eligible[i] || history.commits[i].date >= wallStart) {
+            membership.include(history.commits[i].id)
+        }
+        let reach = Self.reachability(history, sources: branchHistories, eligible: eligible,
+                                      membership: &membership)
+        self.membership = membership
         self.branches = reach.counts.sorted { a, b in
             a.count == b.count ? a.name < b.name : a.count > b.count
         }
@@ -108,6 +115,12 @@ public struct Statistics: Sendable {
         self.wall = counts(from: wallStart)
     }
 
+    /// All refs whose current history includes this record, including other
+    /// branches when viewing just one. Git doesn't record the original branch.
+    public func branchNames(containing commitID: String) -> [String] {
+        membership.names(for: commitID)
+    }
+
     /// Supports both the period list and older wall dates, without duplicating current-period commits.
     public func commits(on day: Date, calendar: Calendar = .current) -> [Commit] {
         guard let interval = calendar.dateInterval(of: .day, for: day) else { return [] }
@@ -126,15 +139,16 @@ public struct Statistics: Sendable {
     /// Only the timeline is shared. Walking a merged graph would let a shallow
     /// branch borrow parents from a deeper clone with the same tip.
     private static func reachability(
-        _ history: History, sources: [History], eligible: [Bool], selected: String?
+        _ history: History, sources: [History], eligible: [Bool], membership: inout BranchMembership
     ) -> (counts: [BranchCount], selected: [Bool]) {
-        guard !sources.isEmpty else { return reachability(history, eligible: eligible, selected: selected) }
+        guard !sources.isEmpty else { return reachability(history, eligible: eligible, membership: &membership) }
+        let selected = membership.selected
         let eligibleIDs = Set(history.commits.indices.lazy.filter { eligible[$0] }.map { history.commits[$0].id })
         var selectedIDs = Set<String>()
         var counts: [BranchCount] = []
         for source in sources {
             let localEligible = source.commits.map { eligibleIDs.contains($0.id) }
-            let local = reachability(source, eligible: localEligible, selected: selected)
+            let local = reachability(source, eligible: localEligible, membership: &membership)
             counts.append(contentsOf: local.counts)
             if selected != nil {
                 for i in source.commits.indices where local.selected[i] { selectedIDs.insert(source.commits[i].id) }
@@ -146,10 +160,15 @@ public struct Statistics: Sendable {
     /// A commit may belong to several branches, but counts once per branch
     /// even when multiple sides of a merge lead to the same ancestor.
     private static func reachability(
-        _ history: History, eligible: [Bool], selected: String?
+        _ history: History, eligible: [Bool], membership: inout BranchMembership
     ) -> (counts: [BranchCount], selected: [Bool]) {
+        let selected = membership.selected
         let commits = history.commits
-        let refs = history.branches
+        var refs = history.branches
+        // The row badge prefers HEAD, without changing GitReader's ref order.
+        if let current = history.currentBranch, let i = refs.firstIndex(where: { $0.name == current }), i > 0 {
+            refs.insert(refs.remove(at: i), at: 0)
+        }
         var included = [Bool](repeating: selected == nil, count: commits.count)
         let index = Dictionary(commits.indices.lazy.map { (commits[$0].id, $0) },
                                uniquingKeysWith: { first, _ in first })
@@ -174,6 +193,8 @@ public struct Statistics: Sendable {
         // Propagate 64 branch memberships at a time, bounding memory by the
         // size of the history. Long shared stretches use a single counter.
         var totals = [Int](repeating: 0, count: refs.count)
+        let offset = membership.refs.count
+        membership.refs.append(contentsOf: refs)
         for base in stride(from: 0, to: refs.count, by: UInt64.bitWidth) {
             var masks = [UInt64](repeating: 0, count: commits.count)
             var selection: UInt64 = 0
@@ -184,8 +205,10 @@ public struct Statistics: Sendable {
                 if selected == refs[i].name { selection = bit }
             }
             var shared: [UInt64: Int] = [:]
+            var groups: [BranchMembership.Group: Int] = [:]
             for i in order where masks[i] != 0 {
                 let mask = masks[i]
+                membership.record(commits[i].id, base: offset + base, mask: mask, groups: &groups)
                 if mask & selection != 0 { included[i] = true }
                 if eligible[i] { shared[mask, default: 0] += 1 }
                 for parent in parents[i] { masks[parent] |= mask }
@@ -200,5 +223,59 @@ public struct Statistics: Sendable {
         }
         let counts = refs.indices.map { BranchCount(name: refs[$0].name, count: totals[$0]) }
         return (counts, included)
+    }
+}
+
+/// Store one compact link per visible hash. Commits sharing a stretch of
+/// history reuse the same 64-bit masks, even across batches and repositories.
+private struct BranchMembership: Sendable {
+    struct Group: Hashable, Sendable {
+        let base: Int
+        let mask: UInt64
+        let previous: Int
+    }
+
+    let selected: String?
+    var refs: [Branch] = []
+    private var heads: [String: Int] = [:]
+    private var blocks: [Group] = []
+
+    init(selected: String?) { self.selected = selected }
+
+    mutating func include(_ id: String) { heads[id] = -1 }
+
+    mutating func record(_ id: String, base: Int, mask: UInt64, groups: inout [Group: Int]) {
+        guard let previous = heads[id] else { return }
+        let group = Group(base: base, mask: mask, previous: previous)
+        if let existing = groups[group] {
+            heads[id] = existing
+        } else {
+            groups[group] = blocks.count
+            heads[id] = blocks.count
+            blocks.append(group)
+        }
+    }
+
+    func names(for id: String) -> [String] {
+        var cursor = heads[id] ?? -1
+        var names: [String] = []
+        var tip: String?
+        while cursor >= 0 {
+            let group = blocks[cursor]
+            var mask = group.mask
+            while mask != 0 {
+                let index = UInt64.bitWidth - 1 - mask.leadingZeroBitCount
+                let ref = refs[group.base + index]
+                names.append(ref.name)
+                if ref.tip == id { tip = ref.name }
+                mask ^= 1 << index
+            }
+            cursor = group.previous
+        }
+        names.reverse()
+        if let first = selected ?? tip, let i = names.firstIndex(of: first), i > 0 {
+            names.insert(names.remove(at: i), at: 0)
+        }
+        return names
     }
 }

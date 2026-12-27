@@ -5,6 +5,7 @@ import Foundation
 public enum GitReader {
     private struct Snapshot {
         var branches: [Branch]
+        var currentBranch: String?
         var email: String?
         var shallow: Bool
         var signature: String
@@ -38,7 +39,8 @@ public enum GitReader {
             ], input: Data(tips.utf8))
             commits = try parse(log)
         }
-        return History(commits: commits, branches: refs.branches, email: refs.email, shallow: refs.shallow)
+        return History(commits: commits, branches: refs.branches, email: refs.email, shallow: refs.shallow,
+                       currentBranch: refs.currentBranch)
     }
 
     private static func snapshot(at directory: URL, source: GitSource, requireRoot: Bool = false) throws -> Snapshot {
@@ -63,8 +65,13 @@ public enum GitReader {
             if source == .tracking && !fields[2].isEmpty { continue }
             branches.append(Branch(name: String(fields[1]), tip: String(fields[0])))
         }
+        var currentBranch: String?
         if lines.count == 3 && lines[2] == "HEAD" {
-            branches.append(Branch(name: "HEAD (游离)", tip: String(lines[1])))
+            let detached = Branch(name: "HEAD (游离)", tip: String(lines[1]))
+            branches.append(detached)
+            currentBranch = detached.name
+        } else if lines.count == 3 && lines[2].hasPrefix(scope) {
+            currentBranch = String(lines[2].dropFirst(scope.count))
         }
         let identity = try git(at: directory, ["config", "--get", "--default", "", "user.email"])
         let email = String(decoding: identity, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -78,7 +85,7 @@ public enum GitReader {
                 signature += "\0\(modified.timeIntervalSince1970)"
             }
         }
-        return Snapshot(branches: branches, email: email.isEmpty ? nil : email,
+        return Snapshot(branches: branches, currentBranch: currentBranch, email: email.isEmpty ? nil : email,
                         shallow: shallow, signature: signature)
     }
 

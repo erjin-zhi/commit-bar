@@ -131,7 +131,8 @@ public struct Report: Sendable {
                 let label = query.projects.label(for: project)
                 let refs = log.branches.map { Branch(name: "\(label) / \($0.name)", tip: $0.tip) }
                 branchHistories.append(History(commits: log.commits, branches: refs,
-                                               email: log.email, shallow: log.shallow))
+                                               email: log.email, shallow: log.shallow,
+                                               currentBranch: log.currentBranch.map { "\(label) / \($0)" }))
                 for commit in log.commits {
                     if (byID[commit.id]?.parents.count ?? -1) < commit.parents.count {
                         byID[commit.id] = commit

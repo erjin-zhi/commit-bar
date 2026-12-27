@@ -104,6 +104,10 @@ final class RemoteCacheTests: XCTestCase {
         XCTAssertEqual(try refs(), "refs/heads/feature/one\nrefs/heads/main")
         let offline = try GitReader.read(at: cache, source: .local)
         XCTAssertEqual(offline.branches.map(\.name), ["feature/one", "main"])
+        let stats = Statistics(history: offline, days: nil, email: nil, branch: nil)
+        XCTAssertEqual(offline.currentBranch, "main")
+        let tip = try XCTUnwrap(offline.branches.last?.tip)
+        XCTAssertEqual(stats.branchNames(containing: tip), ["main", "feature/one"])
         XCTAssertEqual(Set(offline.commits.map(\.title)), ["first", "second"])
     }
 }
