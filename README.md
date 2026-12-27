@@ -1,6 +1,26 @@
-# 提交簿 · CommitBar
+<p align="center">
+  <img src="docs/app-icon.png" width="104" height="104" alt="提交簿 CommitBar 应用图标">
+</p>
 
-在 Mac 菜单栏看今天提交了多少次。点开分支图标，把几个仓库的提交趋势放在一起比较，再从提交墙上的某一天、某个高峰时段一路点到具体记录。
+<h1 align="center">提交簿 · CommitBar</h1>
+
+<p align="center">
+  <strong>每一次提交，都算数。</strong><br>
+  <sub>在 Mac 菜单栏看清每个仓库的提交节奏。</sub>
+</p>
+
+<p align="center">
+  <a href="https://github.com/erjin-zhi/commit-bar/releases/latest"><img src="https://img.shields.io/github/v/release/erjin-zhi/commit-bar?style=flat-square&amp;color=1677E8" alt="最新版本"></a>
+  <img src="https://img.shields.io/badge/macOS-14%2B-24292F?style=flat-square&amp;logo=apple&amp;logoColor=white" alt="macOS 14 或更高版本">
+  <img src="https://img.shields.io/badge/Apple_Silicon-555555?style=flat-square" alt="Apple Silicon">
+</p>
+
+<p align="center">
+  <a href="https://github.com/erjin-zhi/commit-bar/releases/latest"><strong>下载最新版</strong></a> ·
+  <a href="#安装">安装说明</a> ·
+  <a href="#从今天的数字查到某次提交">使用指南</a> ·
+  <a href="https://github.com/erjin-zhi/commit-bar/issues">反馈</a>
+</p>
 
 <p align="center">
   <img src="docs/comparison.png" width="46%" alt="三个示例仓库近 30 天的提交次数、同尺度趋势和合并提交墙">
