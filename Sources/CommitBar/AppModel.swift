@@ -1,0 +1,341 @@
+import AppKit
+import CommitCore
+import Observation
+
+enum SectionTab: String, CaseIterable, Identifiable {
+    case compare = "对比", overview = "概览", daily = "每日", branches = "分支", log = "记录"
+    var id: String { rawValue }
+}
+
+enum Slice: Equatable {
+    case day(Date)
+    case hour(Int)
+
+    @MainActor var label: String {
+        switch self {
+        case let .day(date): Stamp.day.string(from: date)
+        case let .hour(hour): Stamp.hourRange(hour)
+        }
+    }
+}
+
+@MainActor
+enum Stamp {
+    static let time = formatter("HH:mm")
+    static let day = formatter("yyyy 年 M 月 d 日")
+    static let short = formatter("M/d")
+    static let dateTime = formatter("M/d HH:mm")
+    static let full = formatter("yyyy-MM-dd HH:mm:ss")
+    static func formatter(_ template: String) -> DateFormatter {
+        let result = DateFormatter()
+        result.locale = Locale(identifier: "zh_CN")
+        result.dateFormat = template
+        return result
+    }
+    nonisolated static func hourRange(_ hour: Int) -> String {
+        String(format: "%02d:00–%02d:00", hour, hour + 1)
+    }
+}
+
+@MainActor @Observable
+final class AppModel {
+    private(set) var palette: Palette
+    private(set) var glyph: MenuGlyph
+    @ObservationIgnored var updateGlyph: (MenuGlyph) -> Void = { _ in }
+
+    func setPalette(_ value: Palette) {
+        palette = value
+        defaults.set(value.rawValue, forKey: "ui.palette")
+    }
+
+    func setGlyph(_ value: MenuGlyph) {
+        glyph = value
+        defaults.set(value.rawValue, forKey: "ui.glyph")
+        updateGlyph(value)
+    }
+
+    private(set) var prefs: Preferences
+    private(set) var pinned: Set<UUID>
+    private(set) var subset: Set<UUID>
+    private(set) var ranking: Ranking
+    var search = ""
+    var ordered: [Project] {
+        let items = prefs.projects
+        return items.filter { pinned.contains($0.id) } + items.filter { !pinned.contains($0.id) }
+    }
+    var compared: [Project] {
+        subset.isEmpty ? prefs.projects : prefs.projects.filter { subset.contains($0.id) }
+    }
+    var visible: [Project] { project.map { [$0] } ?? compared }
+    var comparing: Bool { tab == .compare && project == nil }
+
+    private(set) var email: String?
+    private(set) var branch: String?
+    private(set) var report: Report?
+    private(set) var pendingStats: Statistics?
+    private(set) var updated: Date?
+    private(set) var fetching: UUID?
+    private(set) var reading = false
+    var tab = SectionTab.overview
+    var slice: Slice?
+    var choosingScope = false
+    var adding = false
+    var draft = ""
+    var inputError: String?
+    var warning: String?
+    var confirmRemoval = false
+
+    @ObservationIgnored private let defaults: UserDefaults
+    @ObservationIgnored private let key = "workspace.v1"
+    @ObservationIgnored private let workspace: Workspace
+    @ObservationIgnored private let cache: URL
+    @ObservationIgnored private var lastAttempt: [UUID: Date] = [:]
+    @ObservationIgnored private var readTask: Task<Void, Never>?
+    @ObservationIgnored var chooseFolders: () -> Void = {}
+    @ObservationIgnored var updateBadge: (Int?, String) -> Void = { _, _ in }
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        palette = defaults.string(forKey: "ui.palette").flatMap(Palette.init) ?? .blue
+        glyph = defaults.string(forKey: "ui.glyph").flatMap(MenuGlyph.init) ?? .branch
+        cache = URL.applicationSupportDirectory.appending(path: "CommitBar/Remotes")
+        workspace = Workspace(cache: cache)
+        let stored = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(Preferences.self, from: $0) } ?? Preferences()
+        prefs = stored
+        let valid = Set(stored.projects.map(\.id))
+        func restore(_ key: String) -> Set<UUID> {
+            let ids = defaults.stringArray(forKey: key) ?? []
+            return Set(ids.compactMap(UUID.init(uuidString:))).intersection(valid)
+        }
+        pinned = restore("ui.pinned")
+        subset = restore("ui.subset")
+        ranking = defaults.string(forKey: "ui.ranking").flatMap(Ranking.init(rawValue:)) ?? .today
+        if stored.project == nil && !stored.projects.isEmpty { tab = .compare }
+    }
+
+    var project: Project? { prefs.project }
+    var title: String {
+        guard let project else {
+            if prefs.projects.isEmpty { return "提交簿" }
+            return subset.isEmpty ? "全部项目" : "已选 \(compared.count) 个仓库"
+        }
+        return prefs.projects.label(for: project)
+    }
+
+    func select(_ id: UUID?) {
+        guard id == nil || prefs.projects.contains(where: { $0.id == id }) else { return }
+        prefs.selection = id
+        choosingScope = false
+        adding = false
+        confirmRemoval = false
+        warning = nil
+        branch = nil
+        if id == nil {
+            search = ""
+            tab = .compare
+        } else if tab == .compare {
+            tab = .overview
+        }
+        reload()
+    }
+
+    func selectTab(_ next: SectionTab) {
+        if next == .compare, project != nil || branch != nil {
+            select(nil)
+        } else {
+            tab = next
+        }
+    }
+
+    func togglePin(_ id: UUID) {
+        if !pinned.insert(id).inserted { pinned.remove(id) }
+        defaults.set(pinned.map(\.uuidString), forKey: "ui.pinned")
+    }
+
+    func changeRanking(_ sort: Ranking) {
+        ranking = sort
+        defaults.set(sort.rawValue, forKey: "ui.ranking")
+    }
+
+    func setScope(_ ids: Set<UUID>) {
+        let valid = Set(prefs.projects.map(\.id))
+        let selected = ids.intersection(valid)
+        subset = selected == valid ? [] : selected
+        defaults.set(subset.map(\.uuidString), forKey: "ui.subset")
+        search = ""
+        branch = nil
+        reload()
+    }
+
+    func compareAll() {
+        subset.removeAll()
+        defaults.removeObject(forKey: "ui.subset")
+        search = ""
+        select(nil)
+    }
+
+    @discardableResult
+    func shortcut(_ digit: Int) -> Bool {
+        guard !adding, !confirmRemoval, !choosingScope, !prefs.projects.isEmpty, (0...9).contains(digit) else { return false }
+        if digit == 0 { select(nil); return true }
+        let items = ordered
+        guard digit <= items.count else { return false }
+        select(items[digit - 1].id)
+        return true
+    }
+
+    func addFolders(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        let fromComparison = !adding && !prefs.projects.isEmpty
+        let choices = urls.map(Project.init(folder:))
+        for item in choices { prefs.add(item) }
+        email = nil
+        if urls.count > 1 || (fromComparison && prefs.projects.count > 1) { compareAll() }
+        else { select(prefs.selection) }
+    }
+
+    func addRemote() {
+        do {
+            let item = try Project(remote: draft)
+            prefs.add(item)
+            email = nil
+            draft = ""
+            inputError = nil
+            select(prefs.selection)
+            syncRemote()
+        } catch {
+            inputError = error.localizedDescription
+        }
+    }
+
+    func remove() {
+        guard let project, project.id != fetching else { return }
+        if project.isRemote {
+            let folder = project.repository(in: cache)
+            if FileManager.default.fileExists(atPath: folder.path) {
+                do { try FileManager.default.trashItem(at: folder, resultingItemURL: nil) }
+                catch {
+                    warning = "移除失败，无法把远程缓存移到废纸篓。"
+                    confirmRemoval = false
+                    return
+                }
+            }
+        }
+        if pinned.contains(project.id) { togglePin(project.id) }
+        subset.remove(project.id)
+        prefs.removeSelection()
+        if subset.count == prefs.projects.count { subset = [] }
+        defaults.set(subset.map(\.uuidString), forKey: "ui.subset")
+        select(prefs.selection)
+    }
+
+    func setSource(_ source: GitSource) {
+        guard let index = prefs.projects.firstIndex(where: { $0.id == prefs.selection }) else { return }
+        prefs.projects[index].source = source
+        select(prefs.selection)
+    }
+
+    func setSpan(_ span: Span) {
+        prefs.span = span
+        reload()
+    }
+
+    func setEmail(_ value: String?) {
+        email = value
+        reload()
+    }
+
+    func setBranch(_ value: String?) {
+        branch = value
+        tab = .overview
+        reload()
+    }
+
+    func show(_ filter: Slice? = nil) {
+        slice = filter
+        tab = .log
+    }
+
+    private func save() {
+        if let data = try? JSONEncoder().encode(prefs) { defaults.set(data, forKey: key) }
+    }
+
+    private func reload() {
+        save()
+        slice = nil
+        pendingStats = prefs.projects.isEmpty ? nil : (report?.stats ?? pendingStats)
+        report = nil
+        updated = nil
+        if prefs.projects.isEmpty { updateBadge(nil, title) }
+        readTask?.cancel()
+        reading = false
+        check()
+    }
+
+    func refresh() {
+        if project?.isRemote == true { syncRemote() }
+        else { check(force: true) }
+    }
+
+    func check(force: Bool = false) {
+        guard !prefs.projects.isEmpty, !reading else { return }
+        if let item = project, item.needsSync(now: .now, lastAttempt: lastAttempt[item.id]) {
+            syncRemote()
+        }
+        let query = Query(projects: visible, span: prefs.span, branch: branch, email: email)
+        reading = true
+        readTask = Task {
+            do {
+                let result = try await workspace.report(for: query, force: force)
+                guard !Task.isCancelled else { return }
+                report = result
+                branch = result.branch
+                updated = .now
+                let complete = result.errors.isEmpty
+                let scope = [title, branch, email].compactMap { $0 }.joined(separator: " · ")
+                updateBadge(complete ? result.stats.today : nil, scope)
+            } catch {
+                guard !Task.isCancelled else { return }
+                warning = error.localizedDescription
+            }
+            pendingStats = nil
+            reading = false
+        }
+    }
+
+    func toggleAutoSync() {
+        guard let index = prefs.projects.firstIndex(where: { $0.id == prefs.selection && $0.isRemote }) else { return }
+        prefs.projects[index].automaticSync.toggle()
+        save()
+        check()
+    }
+
+    private func syncRemote() {
+        guard let item = project, item.isRemote, fetching == nil else { return }
+        fetching = item.id
+        lastAttempt[item.id] = .now
+        warning = nil
+        let folder = item.repository(in: cache)
+        Task {
+            defer { fetching = nil }
+            do {
+                try await Task.detached(priority: .userInitiated) {
+                    try RemoteCache.update(address: item.location, directory: folder)
+                }.value
+                if let index = prefs.projects.firstIndex(where: { $0.id == item.id }) {
+                    prefs.projects[index].synchronizedAt = .now
+                    save()
+                }
+                if visible.contains(where: { $0.id == item.id }) {
+                    readTask?.cancel()
+                    reading = false
+                    check(force: true)
+                }
+            } catch {
+                if visible.contains(where: { $0.id == item.id }) {
+                    warning = "\(item.name) · \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+}
