@@ -33,11 +33,80 @@ final class RemoteCacheTests: XCTestCase {
         }
     }
 
+    func testTokenRejectsInvalidCredentialsAndWrongGitLabInstanceBeforeRunningGit() throws {
+        let server = try ForgeServer(forge: .gitlab, address: "https://git.example.org:8443/lab")
+        for (login, token) in [("", "token"), ("name:pass", "token"), ("name", ""), ("name", "token\n")] {
+            XCTAssertThrowsError(try GitAuthorization(server: server, username: login, token: token))
+        }
+        let auth = try GitAuthorization(server: server, username: "oauth2", token: "fake-test-token")
+        let cache = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: cache) }
+        for address in [
+            "https://git.example.org:8443/lab2/team/project.git",
+            "https://git.example.org/lab/team/project.git",
+            "https://git.example.org.other:8443/lab/team/project.git",
+            "git@git.example.org:lab/team/project.git",
+            "https://git.example.org:8443/lab/../team/project.git"
+        ] {
+            XCTAssertThrowsError(try RemoteCache.synchronize(address: address, directory: cache, authorization: auth) { _ in
+                XCTFail("Git must not run for \(address)")
+            }) { error in
+                XCTAssertFalse(error.localizedDescription.contains("fake-test-token"))
+            }
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: cache.path))
+    }
+
+    func testTokenHeaderIsScopedByGitAndAbsentFromArguments() throws {
+        for (server, login, project) in [
+            (try ForgeServer(forge: .github), "developer", "owner/project"),
+            (try ForgeServer(forge: .gitlab, address: "https://git.example.org:8443/lab"), "oauth2", "team/sub/project")
+        ] {
+            let address = "\(server.baseURL.absoluteString)/\(project).git"
+            let cache = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: cache) }
+            let token = "fake-test-token"
+            let encoded = Data("\(login):\(token)".utf8).base64EncodedString()
+            let auth = try GitAuthorization(server: server, username: login, token: token)
+            for operation in ["clone", "fetch"] {
+                try RemoteCache.synchronize(address: address, directory: cache, authorization: auth) { process in
+                    let args = try XCTUnwrap(process.arguments)
+                    XCTAssertTrue(args.contains(operation))
+                    XCTAssertFalse(args.contains { $0.contains(token) || $0.contains(encoded) })
+                    XCTAssertEqual(process.environment?["GIT_ALLOW_PROTOCOL"], "https")
+                    XCTAssertEqual(process.environment?["GIT_CONFIG_GLOBAL"], "/dev/null")
+                    XCTAssertEqual(process.environment?["GIT_CONFIG_NOSYSTEM"], "1")
+                    XCTAssertEqual(process.environment?["GIT_CONFIG_KEY_0"], "credential.helper")
+                    XCTAssertEqual(process.environment?["GIT_CONFIG_VALUE_0"], "")
+                    // Ask real Git to resolve this process's configuration without using the network.
+                    func config(_ target: String) throws -> String {
+                        let git = Process()
+                        git.executableURL = process.executableURL
+                        git.currentDirectoryURL = process.currentDirectoryURL
+                        git.environment = process.environment
+                        git.arguments = ["config", "--get-urlmatch", "http", target]
+                        let pipe = Pipe()
+                        git.standardOutput = pipe
+                        try git.run()
+                        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                        git.waitUntilExit()
+                        return String(decoding: data, as: UTF8.self)
+                    }
+                    let result = try config(address)
+                    XCTAssertTrue(result.contains("http.extraheader Authorization: Basic \(encoded)"))
+                    XCTAssertTrue(result.contains("http.followredirects false"))
+                    XCTAssertFalse(try config(address + "-other").contains(encoded))
+                }
+                XCTAssertEqual(try Data(contentsOf: cache.appendingPathComponent("commitbar-source")), Data(address.utf8))
+            }
+        }
+    }
+
     func testBareCacheTracksBranchesAndKeepsOldRefsOnFailure() throws {
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let source = temp.appendingPathComponent("source")
         let cache = temp.appendingPathComponent("cache/nested.git")
-        let address = "https://example.invalid/demo.git"
+        let address = "https://example.invalid/team/demo.git"
         try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: temp) }
 
@@ -64,8 +133,10 @@ final class RemoteCacheTests: XCTestCase {
             return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
-        func sync() throws {
-            try RemoteCache.synchronize(address: address, directory: cache) { _ = try git($0) }
+        func sync(authorization: GitAuthorization? = nil) throws {
+            try RemoteCache.synchronize(address: address, directory: cache, authorization: authorization) { process in
+                _ = try git(XCTUnwrap(process.arguments))
+            }
         }
         func refs() throws -> String {
             try git(["-C", cache.path, "for-each-ref", "--format=%(refname)"])
@@ -88,6 +159,13 @@ final class RemoteCacheTests: XCTestCase {
         XCTAssertEqual(try refs(), "refs/heads/main\nrefs/heads/topic")
         XCTAssertThrowsError(try RemoteCache.update(address: address, directory: source))
         XCTAssertThrowsError(try RemoteCache.update(address: "work:other", directory: cache))
+
+        // A stale origin URL must not override the URL chosen by the account.
+        let auth = try GitAuthorization(server: ForgeServer(forge: .gitlab, address: "https://example.invalid"),
+                                        username: "oauth2", token: "fake-test-token")
+        try git(["-C", cache.path, "remote", "set-url", "origin", "https://other.invalid/unrelated.git"])
+        try sync(authorization: auth)
+        XCTAssertEqual(try git(["-C", cache.path, "remote"]), "origin")
 
         // Simulate a cache created before the remote alias was fixed at clone time.
         try git(["-C", cache.path, "remote", "rename", "origin", "upstream"])

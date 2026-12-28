@@ -41,10 +41,18 @@ struct Panel: View {
             } else {
                 ProjectStrip(model: model)
                 Filters(model: model)
+                if let progress = model.batchProgress {
+                    HStack {
+                        ProgressView().controlSize(.mini)
+                        Text(progress).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Button("停止后续同步", action: model.stopBatch).controlSize(.small)
+                    }.font(.caption).padding(.top, 6)
+                }
                 if let warning = model.warning {
                     Notice(text: warning) { model.warning = nil }
                 }
-                if let report = model.report, !report.errors.isEmpty, report.available > 0 || model.comparing {
+                if model.batchProgress == nil, let report = model.report, !report.errors.isEmpty, report.available > 0 || model.comparing {
                     Notice(text: "仅统计了 \(report.available) 个项目。\(report.errors.joined(separator: " "))")
                 }
                 // Switching repository should not tear down the tabs or reset the number transitions.

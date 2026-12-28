@@ -59,8 +59,14 @@ final class StatusController: NSObject, NSApplicationDelegate {
             guard let self, self.panel.isShown,
                   event.window === self.panel.contentViewController?.view.window,
                   event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
-                  let text = event.charactersIgnoringModifiers, let digit = Int(text),
-                  self.model.shortcut(digit) else { return event }
+                  let text = event.charactersIgnoringModifiers else { return event }
+            // The status item has no Edit menu to dispatch these shortcuts. Let
+            // AppKit's field editor paste into SecureField without reading the clipboard here.
+            if let editor = event.window?.firstResponder as? NSTextView, editor.isFieldEditor {
+                if text == "v" { editor.paste(nil); return nil }
+                if text == "a" { editor.selectAll(nil); return nil }
+            }
+            guard let digit = Int(text), self.model.shortcut(digit) else { return event }
             return nil
         }
         model.check()

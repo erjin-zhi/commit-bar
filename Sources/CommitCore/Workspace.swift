@@ -5,6 +5,8 @@ public struct Project: Identifiable, Codable, Sendable, Equatable {
     public let name: String
     public let location: String
     public let isRemote: Bool
+    /// Absent for local projects and manually configured remotes, including pre-account workspaces.
+    public var accountID: UUID?
     public var source: GitSource
     public var synchronizedAt: Date?
     public var automaticSync = false
@@ -42,12 +44,13 @@ public struct Project: Identifiable, Codable, Sendable, Equatable {
         return folder
     }
 
-    public init(remote: String) throws {
+    public init(remote: String, accountID: UUID? = nil) throws {
         let address = remote.trimmingCharacters(in: .whitespacesAndNewlines)
         id = UUID()
         name = try RemoteCache.projectName(for: address)
         location = address
         isRemote = true
+        self.accountID = accountID
         source = .local
     }
 
@@ -71,8 +74,10 @@ public struct Preferences: Codable, Sendable, Equatable {
     public init() {}
 
     public mutating func add(_ item: Project) {
-        if let existing = projects.first(where: { $0.isRemote == item.isRemote && $0.location == item.location }) {
-            selection = existing.id
+        if let index = projects.firstIndex(where: { $0.isRemote == item.isRemote && $0.location == item.location }) {
+            // Reconnecting must keep the project UUID, its cache, pin and sync settings.
+            projects[index].accountID = item.accountID
+            selection = projects[index].id
         } else {
             projects.append(item)
             selection = item.id

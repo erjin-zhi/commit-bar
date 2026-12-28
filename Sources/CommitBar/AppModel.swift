@@ -75,6 +75,11 @@ final class AppModel {
     private(set) var pendingStats: Statistics?
     private(set) var updated: Date?
     private(set) var fetching: UUID?
+    private(set) var batchProgress: String?
+    @ObservationIgnored private var stopAfterCurrent = false
+    let accountStore: AccountStore
+    typealias Synchronize = @Sendable (String, URL, GitAuthorization?) throws -> Void
+    private let synchronize: Synchronize
     private(set) var reading = false
     var tab = SectionTab.overview
     var slice: Slice?
@@ -94,11 +99,15 @@ final class AppModel {
     @ObservationIgnored var chooseFolders: () -> Void = {}
     @ObservationIgnored var updateBadge: (Int?, String) -> Void = { _, _ in }
 
-    init(defaults: UserDefaults = .standard) {
+    init(defaults: UserDefaults = .standard, accountStore: AccountStore? = nil,
+         cache: URL = URL.applicationSupportDirectory.appending(path: "CommitBar/Remotes"),
+         synchronize: @escaping Synchronize = RemoteCache.update) {
+        self.accountStore = accountStore ?? AccountStore(defaults: defaults)
+        self.synchronize = synchronize
         self.defaults = defaults
         palette = defaults.string(forKey: "ui.palette").flatMap(Palette.init) ?? .blue
         glyph = defaults.string(forKey: "ui.glyph").flatMap(MenuGlyph.init) ?? .branch
-        cache = URL.applicationSupportDirectory.appending(path: "CommitBar/Remotes")
+        self.cache = cache
         workspace = Workspace(cache: cache)
         let stored = defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(Preferences.self, from: $0) } ?? Preferences()
         prefs = stored
@@ -312,31 +321,79 @@ final class AppModel {
         check()
     }
 
+    func importRepositories(_ repositories: [ForgeRepository], from account: Account) throws {
+        guard fetching == nil else { throw AccountError.busy }
+        guard accountStore.accounts.contains(account) else { throw AccountError.disconnected }
+        var seen: Set<String> = []
+        let items = try repositories.filter { seen.insert($0.cloneURL).inserted }.map {
+            guard account.server.allowsClone($0.cloneURL) else { throw AccountError.invalidProject }
+            return try Project(remote: $0.cloneURL, accountID: account.id)
+        }
+        guard !items.isEmpty else { return }
+
+        var next = prefs
+        for item in items { next.add(item) }
+        prefs = next
+        email = nil
+        // Mark the queue busy before selecting. Selection can trigger automatic sync.
+        syncRemotes(next.projects.filter { $0.isRemote && seen.contains($0.location) })
+        if items.count == 1 { select(next.selection) }
+        else { compareAll() }
+    }
+
+    func stopBatch() {
+        stopAfterCurrent = true
+        batchProgress = "当前项目同步后停止"
+    }
+
     private func syncRemote() {
-        guard let item = project, item.isRemote, fetching == nil else { return }
-        fetching = item.id
-        lastAttempt[item.id] = .now
+        guard let item = project, item.isRemote else { return }
+        syncRemotes([item])
+    }
+
+    private func syncRemotes(_ items: [Project]) {
+        guard let first = items.first, fetching == nil else { return }
+        fetching = first.id
+        stopAfterCurrent = false
         warning = nil
-        let folder = item.repository(in: cache)
         Task {
-            defer { fetching = nil }
-            do {
-                try await Task.detached(priority: .userInitiated) {
-                    try RemoteCache.update(address: item.location, directory: folder)
-                }.value
-                if let index = prefs.projects.firstIndex(where: { $0.id == item.id }) {
-                    prefs.projects[index].synchronizedAt = .now
-                    save()
+            var failures: [String] = []
+            var changed: Set<UUID> = []
+            for (index, item) in items.enumerated() {
+                if stopAfterCurrent { break }
+                // A queued project can be removed while the preceding project is in flight.
+                guard prefs.projects.contains(where: { $0.id == item.id }) else { continue }
+                fetching = item.id
+                lastAttempt[item.id] = .now
+                if items.count > 1 { batchProgress = "正在同步 \(index + 1)/\(items.count) · \(item.name)" }
+                let folder = item.repository(in: cache)
+                do {
+                    let account = item.accountID.flatMap(accountStore.account(for:))
+                    try await Task.detached(priority: .userInitiated) { [vault = accountStore.vault, synchronize] in
+                        if item.accountID != nil && account == nil { throw AccountError.disconnected }
+                        let auth = try account?.authorization(in: vault)
+                        try synchronize(item.location, folder, auth)
+                    }.value
+                    if let i = prefs.projects.firstIndex(where: { $0.id == item.id }) {
+                        prefs.projects[i].synchronizedAt = .now
+                        changed.insert(item.id)
+                        save()
+                    }
+                } catch {
+                    failures.append("\(item.name) · \(error.localizedDescription)")
                 }
-                if visible.contains(where: { $0.id == item.id }) {
-                    readTask?.cancel()
-                    reading = false
-                    check(force: true)
-                }
-            } catch {
-                if visible.contains(where: { $0.id == item.id }) {
-                    warning = "\(item.name) · \(error.localizedDescription)"
-                }
+            }
+            batchProgress = nil
+            fetching = nil
+            if let failure = failures.first, items.count > 1 || visible.contains(where: { $0.id == first.id }) {
+                warning = failures.count == 1 ? failure : "\(failures.count) 个项目同步失败。\(failure)"
+            }
+            // Refresh the aggregate once per batch. Each changed project invalidates
+            // its own log via synchronizedAt, leaving unrelated cached histories warm.
+            if visible.contains(where: { changed.contains($0.id) }) {
+                readTask?.cancel()
+                reading = false
+                check()
             }
         }
     }

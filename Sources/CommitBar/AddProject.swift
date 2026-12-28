@@ -4,15 +4,25 @@ struct AddProject: View {
     @Environment(\.palette) private var palette
     @Environment(\.colorScheme) private var scheme
     @Bindable var model: AppModel
+    @State private var page: AccountPage?
 
     var body: some View {
-        GeometryReader { area in
-            ScrollView {
-                form(showPattern: area.size.height >= 500)
-                    .frame(minHeight: area.size.height)
+        switch page {
+        case .login(let forge, let account):
+            TokenLogin(store: model.accountStore, forge: forge, replacing: account, page: $page)
+        case .projects(let account, let initial):
+            AccountProjects(model: model, account: account, initial: initial, page: $page)
+        case .disconnect(let account):
+            DisconnectAccount(store: model.accountStore, account: account, page: $page)
+        case nil:
+            GeometryReader { area in
+                ScrollView {
+                    form(showPattern: area.size.height >= 555 && model.accountStore.accounts.isEmpty)
+                        .frame(minHeight: area.size.height)
+                }
+                .scrollIndicators(.never)
+                .scrollBounceBehavior(.basedOnSize)
             }
-            .scrollIndicators(.never)
-            .scrollBounceBehavior(.basedOnSize)
         }
     }
 
@@ -25,10 +35,11 @@ struct AddProject: View {
             VStack(alignment: .leading, spacing: 7) {
                 Text(model.prefs.projects.isEmpty ? "今天提交了几次？" : "添加 Git 项目")
                     .font(.system(size: 22, weight: .bold))
-                Text("按住 ⌘ 一次选中多个仓库，可以查看各项目的提交数和趋势，也能合并查看提交墙。")
+                Text("连接账号读取项目列表，或按住 ⌘ 多选本地仓库，一起查看提交趋势。")
                     .font(.callout).lineSpacing(3).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            AccountButtons(accounts: model.accountStore.accounts, page: $page)
             Button(action: model.chooseFolders) {
                 Label("选择本地项目（可多选）", systemImage: "folder.badge.plus")
                     .font(.system(size: 14, weight: .semibold))
@@ -40,7 +51,7 @@ struct AddProject: View {
             .buttonStyle(MotionButtonStyle())
             .padding(.vertical, 5)
             VStack(alignment: .leading, spacing: 9) {
-                Label("远程仓库", systemImage: "cloud").font(.headline)
+                Label("手动添加远程仓库", systemImage: "cloud").font(.headline)
                 HStack {
                     TextField("输入 HTTPS 或 SSH 克隆地址", text: $model.draft)
                         .textFieldStyle(.roundedBorder)
