@@ -67,4 +67,64 @@ final class SwitchCacheTests: XCTestCase {
         XCTAssertEqual(missing.available, 1)
         XCTAssertEqual(missing.stats.lifetime, 0)
     }
+
+    func testCleaningLocalProjectEvictsBothSourcesWithoutTouchingCheckout() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try git(root, "init", "-q", "-b", "main")
+        try git(root, "commit", "-q", "--allow-empty", "-m", "first")
+        try git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+
+        let local = Project(folder: root)
+        var tracking = local
+        tracking.source = .tracking
+        let queries = [local, tracking].map { Query(projects: [$0], span: .all, branch: nil, email: nil) }
+        let workspace = Workspace(cache: root.appending(path: "Remotes"))
+        for query in queries {
+            let report = try await workspace.report(for: query, now: start)
+            XCTAssertEqual(report.stats.lifetime, 1)
+        }
+        try git(root, "commit", "-q", "--allow-empty", "-m", "second")
+        try git(root, "update-ref", "refs/remotes/origin/main", "HEAD")
+        let failures = await workspace.clean([local]) { _ in XCTFail("Never trash a local checkout") }
+        XCTAssertTrue(failures.isEmpty)
+        for query in queries {
+            let report = try await workspace.report(for: query, now: start)
+            XCTAssertEqual(report.stats.lifetime, 2, "Both sources must be fresh even within the eight-second cache")
+        }
+    }
+
+    func testReplacingCleanedRemoteImmediatelyUsesFreshHistoryInAggregate() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appending(path: "fixture")
+        let cache = root.appending(path: "Remotes")
+        let other = root.appending(path: "other")
+        for directory in [source, other] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try git(directory, "init", "-q", "-b", "main")
+        }
+        let project = try Project(remote: "https://example.org/team/core.git")
+        let workspace = Workspace(cache: cache)
+        let query = Query(projects: [project, Project(folder: other)], span: .all, branch: nil, email: nil)
+        func install(_ title: String) throws {
+            try git(source, "commit", "-q", "--allow-empty", "-m", title)
+            let folder = project.repository(in: cache)
+            try git(source, "clone", "-q", "--bare", ".", folder.path)
+            try Data(project.location.utf8).write(to: folder.appending(path: "commitbar-source"))
+        }
+
+        try install("first")
+        let before = try await workspace.report(for: query, now: start)
+        XCTAssertEqual(before.stats.lifetime, 1)
+        let failures = await workspace.clean([project]) { url in
+            try FileManager.default.moveItem(at: url, to: root.appending(path: "mock-trash"))
+        }
+        XCTAssertTrue(failures.isEmpty)
+        try install("second")
+        let after = try await workspace.report(for: query, now: start)
+        XCTAssertEqual(after.available, 2)
+        XCTAssertEqual(after.stats.lifetime, 2)
+    }
 }

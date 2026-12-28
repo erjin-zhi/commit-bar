@@ -144,7 +144,7 @@ private struct RecordRow: View {
             }
             .help(commit.title)
             HStack(spacing: 7) {
-                Text(Stamp.dateTime.string(from: commit.date)).monospacedDigit().fixedSize()
+                Text(Stamp.recordTime(commit.date)).monospacedDigit().fixedSize()
                     .help(Stamp.full.string(from: commit.date))
                 if let origin = report.origins[commit.id] {
                     Text(origin).truncationMode(.middle).foregroundStyle(palette.ink).help(origin)

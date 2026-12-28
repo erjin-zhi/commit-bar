@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public struct Project: Identifiable, Codable, Sendable, Equatable {
@@ -196,6 +197,92 @@ public actor Workspace {
     private var reports: [CachedReport] = []
 
     public init(cache: URL) { self.cache = cache }
+
+    /// Bytes allocated on disk, including hidden Git files. A missing cache is
+    /// zero. Omit unreadable caches so the UI can distinguish them from zero.
+    public func cacheSizes(for projects: [Project]) throws -> [UUID: Int64] {
+        var sizes: [UUID: Int64] = [:]
+        for item in projects {
+            try Task.checkCancellation()
+            do {
+                if item.isRemote, let folder = try verifiedCache(for: item) {
+                    sizes[item.id] = try Self.diskUsage(of: folder)
+                } else {
+                    sizes[item.id] = 0
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                continue
+            }
+        }
+        return sizes
+    }
+
+    private static func diskUsage(of folder: URL) throws -> Int64 {
+        var bytes: Int64 = 0
+        var links: Set<ino_t> = []
+        var pending = [folder]
+        while let url = pending.popLast() {
+            try Task.checkCancellation()
+            var info = stat()
+            // Like du, count the link itself and never walk its target.
+            guard url.withUnsafeFileSystemRepresentation({ lstat($0, &info) }) == 0 else {
+                throw CocoaError(.fileReadUnknown)
+            }
+            if info.st_mode & S_IFMT == S_IFDIR {
+                pending += try FileManager.default.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)
+            } else if info.st_nlink > 1, !links.insert(info.st_ino).inserted {
+                continue
+            }
+            bytes += info.st_blocks * 512
+        }
+        return bytes
+    }
+
+    /// Discard all in-memory sources for each successful project. Only a verified
+    /// CommitBar mirror can be moved to the Trash. The caller owns the project list.
+    public func clean(
+        _ projects: [Project],
+        trash: @Sendable (URL) throws -> Void = { try FileManager.default.trashItem(at: $0, resultingItemURL: nil) }
+    ) -> Set<UUID> {
+        var failed: Set<UUID> = []
+        for project in projects where project.isRemote {
+            do {
+                if let folder = try verifiedCache(for: project) { try trash(folder) }
+            } catch {
+                failed.insert(project.id)
+            }
+        }
+        let cleared = Set(projects.map(\.id)).subtracting(failed)
+        logs = logs.filter { !cleared.contains($0.key.id) }
+        reports.removeAll { report in report.query.projects.contains { cleared.contains($0.id) } }
+        return failed
+    }
+
+    private func verifiedCache(for project: Project) throws -> URL? {
+        // Unlike fileExists, this distinguishes a missing path from a dangling
+        // symlink or an inaccessible directory. Only absence counts as success.
+        func attributes(_ url: URL) throws -> [FileAttributeKey: Any]? {
+            do { return try FileManager.default.attributesOfItem(atPath: url.path) }
+            catch CocoaError.fileNoSuchFile, CocoaError.fileReadNoSuchFile { return nil }
+        }
+
+        let folder = project.repository(in: cache)
+        for directory in [cache.deletingLastPathComponent(), cache, folder] {
+            guard let info = try attributes(directory) else { return nil }
+            guard info[.type] as? FileAttributeType == .typeDirectory else { throw CocoaError(.fileReadUnknown) }
+        }
+        // RemoteCache writes this marker before installing the bare clone.
+        let marker = folder.appending(path: "commitbar-source")
+        let identity = Data(project.location.utf8)
+        guard try attributes(folder.appending(path: ".git")) == nil,
+              let info = try attributes(marker),
+              info[.type] as? FileAttributeType == .typeRegular,
+              info[.size] as? Int == identity.count,
+              try Data(contentsOf: marker) == identity else { throw CocoaError(.fileReadCorruptFile) }
+        return folder
+    }
 
     public func report(for query: Query, force: Bool = false, now: Date = .now, calendar: Calendar = .current) throws -> Report {
         try Task.checkCancellation()

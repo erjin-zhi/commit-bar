@@ -39,10 +39,10 @@ struct AccountProjects: View {
     var body: some View {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         let matches = query.isEmpty ? repositories : repositories.filter { $0.path.localizedCaseInsensitiveContains(query) }
-        let existing = Set(model.prefs.projects.filter(\.isRemote).map(\.location))
+        let existing = Dictionary(model.prefs.projects.filter(\.isRemote).map { ($0.location, $0.id) },
+                                  uniquingKeysWith: { first, _ in first })
         VStack(spacing: 12) {
             HStack {
-                Button("返回") { page = nil }.keyboardShortcut(.cancelAction)
                 AccountLabel(account: account)
                 Spacer()
                 Button("刷新项目", systemImage: "arrow.clockwise") { revision += 1 }
@@ -76,7 +76,7 @@ struct AccountProjects: View {
                     Button(query.isEmpty ? "全选" : "全选结果") {
                         picked.formUnion(matches.lazy.filter { $0.canImport }.map(\.id))
                     }.disabled(matches.isEmpty)
-                    Button("清空") { picked.removeAll() }.disabled(picked.isEmpty)
+                    Button("取消选择") { picked.removeAll() }.disabled(picked.isEmpty)
                 }.controlSize(.small)
                 if matches.isEmpty {
                     EmptyPanel(symbol: "magnifyingglass", title: "没有匹配的项目", message: "请更换关键词。")
@@ -84,8 +84,14 @@ struct AccountProjects: View {
                     ScrollView {
                         LazyVStack(spacing: 5) {
                             ForEach(matches) { repo in
-                                RepositoryRow(repo: repo, selected: picked.contains(repo.id), added: existing.contains(repo.cloneURL)) {
-                                    if !picked.insert(repo.id).inserted { picked.remove(repo.id) }
+                                let id = existing[repo.cloneURL]
+                                HStack(spacing: 6) {
+                                    RepositoryRow(repo: repo, selected: picked.contains(repo.id), added: id != nil) {
+                                        if !picked.insert(repo.id).inserted { picked.remove(repo.id) }
+                                    }
+                                    if let id {
+                                        RemoveProjectButton(model: model, id: id, name: repo.path)
+                                    }
                                 }
                             }
                         }
@@ -104,7 +110,14 @@ struct AccountProjects: View {
                     }
                 }
             }
-        }.padding(.vertical, 8).task(id: revision) { await load() }
+        }
+        .padding(.vertical, 8)
+        .task(id: revision) { await load() }
+        .onChange(of: existing) { old, new in
+            for repo in repositories where old[repo.cloneURL] != nil && new[repo.cloneURL] == nil {
+                picked.remove(repo.id)
+            }
+        }
     }
 }
 

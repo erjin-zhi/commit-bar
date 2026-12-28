@@ -50,7 +50,10 @@ struct ProjectStrip: View {
                             .help(name + (index < 9 ? "  ⌘\(index + 1)" : "") + "\n" + project.location + "\n右键可置顶")
                             .accessibilityLabel(name)
                             .accessibilityAddTraits(model.project?.id == project.id ? .isSelected : [])
-                            .contextMenu { PinAction(model: model, item: project) }
+                            .contextMenu {
+                                PinAction(model: model, item: project)
+                                CleanupMenu(model: model, item: project)
+                            }
                             .id(project.id)
                         }
                         if projects.count == 1 {

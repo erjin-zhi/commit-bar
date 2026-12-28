@@ -83,6 +83,7 @@ struct Comparison: View {
                             .contextMenu {
                                 PinAction(model: model, item: row.project)
                                 Button("查看项目", systemImage: "arrow.right") { model.select(row.id) }
+                                CleanupMenu(model: model, item: row.project)
                             }
                         }
                         if report.summaries.count == 1 {

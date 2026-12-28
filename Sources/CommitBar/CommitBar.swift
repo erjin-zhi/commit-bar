@@ -57,9 +57,16 @@ final class StatusController: NSObject, NSApplicationDelegate {
         // Only consume shortcuts in this popover. Finder and the file picker keep theirs.
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, self.panel.isShown,
-                  event.window === self.panel.contentViewController?.view.window,
-                  event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
-                  let text = event.charactersIgnoringModifiers else { return event }
+                  event.window === self.panel.contentViewController?.view.window else { return event }
+            let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            // Give the input method first chance to dismiss the candidate list.
+            if (self.model.canGoBack || self.model.cleanupRequest != nil),
+               (modifiers.isEmpty && event.keyCode == 53 || modifiers == .command && event.charactersIgnoringModifiers == "["),
+               (event.window?.firstResponder as? NSTextView)?.hasMarkedText() != true {
+                if !event.isARepeat { self.model.back() }
+                return nil
+            }
+            guard modifiers == .command, let text = event.charactersIgnoringModifiers else { return event }
             // The status item has no Edit menu to dispatch these shortcuts. Let
             // AppKit's field editor paste into SecureField without reading the clipboard here.
             if let editor = event.window?.firstResponder as? NSTextView, editor.isFieldEditor {

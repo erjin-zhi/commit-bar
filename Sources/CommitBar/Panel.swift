@@ -10,6 +10,14 @@ struct Panel: View {
     var body: some View {
         GeometryReader { bounds in
             contents
+                .disabled(model.cleanupRequest != nil)
+                .accessibilityHidden(model.cleanupRequest != nil)
+                .opacity(model.cleanupRequest == nil ? 1 : 0)
+                .overlay {
+                    if let request = model.cleanupRequest {
+                        CleanupConfirmation(model: model, request: request)
+                    }
+                }
                 .padding(.horizontal, 14)
                 .frame(width: bounds.size.width, height: bounds.size.height)
                 .environment(\.panelWidth, bounds.size.width)
@@ -31,11 +39,19 @@ struct Panel: View {
 
     private var contents: some View {
         VStack(spacing: 0) {
-            Header(model: model, pin: pin)
+            if model.canGoBack {
+                NavigationHeader(model: model, pin: pin)
+            } else {
+                Header(model: model, pin: pin)
+            }
             if model.adding || model.prefs.projects.isEmpty {
                 AddProject(model: model)
-            } else if model.confirmRemoval {
-                Removal(model: model)
+                    .disabled(model.managing)
+                    .accessibilityHidden(model.managing)
+                    .opacity(model.managing ? 0 : 1)
+                    .overlay { if model.managing { ProjectManager(model: model) } }
+            } else if model.managing {
+                ProjectManager(model: model)
             } else if model.choosingScope {
                 ScopeChooser(model: model, picked: Set(model.compared.map(\.id)))
             } else {
@@ -103,6 +119,13 @@ struct Panel: View {
                         insertion: .opacity.combined(with: .offset(y: 7)), removal: .opacity
                     ))
             }
+        } else if let project = model.project, project.isRemote, project.synchronizedAt == nil,
+                  model.report?.available == 0, model.fetching == nil {
+            VStack(spacing: 12) {
+                Label("尚无本机快照", systemImage: "icloud.and.arrow.down").font(.headline)
+                Text("同步此项目后即可查看提交历史。").foregroundStyle(.secondary)
+                Button("同步此项目", action: model.refresh)
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let report = model.report, model.fetching == nil {
             EmptyPanel(symbol: "exclamationmark.triangle", title: "暂时读不到提交",
                        message: report.errors.joined(separator: "\n"))
@@ -132,6 +155,7 @@ private struct ReadProgress: View {
 
 private struct Header: View {
     @State private var turns = 0.0
+    @Environment(\.panelWidth) private var width
     let model: AppModel
     let pin: PanelPin
 
@@ -162,14 +186,12 @@ private struct Header: View {
                         if project.isRemote {
                             Toggle("选中时每 5 分钟同步", isOn: Binding(get: { project.automaticSync }, set: { _ in model.toggleAutoSync() }))
                         }
-                        Button("移除当前项目…", systemImage: "minus.circle") {
-                            model.adding = false
-                            model.confirmRemoval = true
-                        }.disabled(model.fetching == project.id)
+                        CleanupMenu(model: model, item: project)
                     }
                 } label: {
                     HStack(spacing: 6) {
-                        Text(model.title).font(.system(size: 17, weight: .bold)).lineLimit(1).truncationMode(.middle)
+                        Text(model.title).font(.system(size: 17, weight: .bold)).lineLimit(1)
+                            .minimumScaleFactor(0.85).truncationMode(.middle)
                         Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold)).foregroundStyle(.secondary)
                     }
                 }
@@ -179,7 +201,8 @@ private struct Header: View {
             Spacer(minLength: 0)
             HStack(spacing: 3) {
                 StyleMenu(model: model)
-                if !model.prefs.projects.isEmpty && !model.adding && !model.confirmRemoval && !model.choosingScope {
+                if !model.prefs.projects.isEmpty && !model.choosingScope {
+                    ManageProjectsButton(model: model, compact: width < 390)
                     Button { model.adding = true } label: {
                         ToolIcon(name: "plus")
                     }.accessibilityLabel("添加项目").help("添加项目")

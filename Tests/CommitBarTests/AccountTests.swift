@@ -152,10 +152,11 @@ final class AccountTests: XCTestCase {
         let downloads = Downloads()
         let gate = DispatchSemaphore(value: 0)
         let model = AppModel(defaults: defaults, accountStore: store,
-                             cache: FileManager.default.temporaryDirectory.appending(path: suite)) { address, folder, auth in
+                             cache: FileManager.default.temporaryDirectory.appending(path: suite),
+                             synchronize: { address, folder, auth in
             try downloads.sync(address, folder, auth)
             if address == repos[0].cloneURL { _ = gate.wait(timeout: .now() + 3) }
-        }
+        })
         try model.importRepositories(repos, from: account)
         for _ in 0..<100 where downloads.urls.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertNotNil(model.batchProgress)

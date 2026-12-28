@@ -4,20 +4,19 @@ struct AddProject: View {
     @Environment(\.palette) private var palette
     @Environment(\.colorScheme) private var scheme
     @Bindable var model: AppModel
-    @State private var page: AccountPage?
 
     var body: some View {
-        switch page {
+        switch model.accountPage {
         case .login(let forge, let account):
-            TokenLogin(store: model.accountStore, forge: forge, replacing: account, page: $page)
+            TokenLogin(store: model.accountStore, forge: forge, replacing: account, page: $model.accountPage)
         case .projects(let account, let initial):
-            AccountProjects(model: model, account: account, initial: initial, page: $page)
+            AccountProjects(model: model, account: account, initial: initial, page: $model.accountPage)
         case .disconnect(let account):
-            DisconnectAccount(store: model.accountStore, account: account, page: $page)
+            DisconnectAccount(store: model.accountStore, account: account, page: $model.accountPage)
         case nil:
             GeometryReader { area in
                 ScrollView {
-                    form(showPattern: area.size.height >= 555 && model.accountStore.accounts.isEmpty)
+                    form(showPattern: area.size.height >= 555 && model.accountStore.accounts.isEmpty && model.prefs.projects.isEmpty)
                         .frame(minHeight: area.size.height)
                 }
                 .scrollIndicators(.never)
@@ -33,13 +32,14 @@ struct AddProject: View {
                 WelcomePattern().frame(maxWidth: 390).frame(maxWidth: .infinity)
             }
             VStack(alignment: .leading, spacing: 7) {
-                Text(model.prefs.projects.isEmpty ? "今天提交了几次？" : "添加 Git 项目")
-                    .font(.system(size: 22, weight: .bold))
+                if model.prefs.projects.isEmpty {
+                    Text("今天提交了几次？").font(.system(size: 22, weight: .bold))
+                }
                 Text("连接账号读取项目列表，或按住 ⌘ 多选本地仓库，一起查看提交趋势。")
                     .font(.callout).lineSpacing(3).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            AccountButtons(accounts: model.accountStore.accounts, page: $page)
+            AccountButtons(accounts: model.accountStore.accounts, page: $model.accountPage)
             Button(action: model.chooseFolders) {
                 Label("选择本地项目（可多选）", systemImage: "folder.badge.plus")
                     .font(.system(size: 14, weight: .semibold))
@@ -67,36 +67,12 @@ struct AddProject: View {
                 }
             }
             .padding(16).frosted()
-            if !model.prefs.projects.isEmpty {
-                Button("返回") { model.adding = false }.keyboardShortcut(.cancelAction)
-            }
             Spacer(minLength: 0)
         }.padding(.horizontal, 14)
     }
 
     private var canSync: Bool {
         model.fetching == nil && !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-}
-
-struct Removal: View {
-    let model: AppModel
-
-    var body: some View {
-        VStack(spacing: 16) {
-            Spacer()
-            Text("从提交簿移除「\(model.title)」？").font(.headline)
-            Text(model.project?.location ?? "").font(.caption).foregroundStyle(.secondary)
-            Text(model.project?.isRemote == true
-                 ? "独立的本机缓存会移到废纸篓，远程仓库保持原样。"
-                 : "仅从项目列表移除，本地仓库和文件都会保留。")
-                .foregroundStyle(.secondary)
-            HStack {
-                Button("取消") { model.confirmRemoval = false }.keyboardShortcut(.cancelAction)
-                Button("移除", role: .destructive, action: model.remove)
-            }
-            Spacer()
-        }.multilineTextAlignment(.center)
     }
 }
 

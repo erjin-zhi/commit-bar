@@ -146,7 +146,6 @@ struct TokenLogin: View {
                     Text(error).font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                 }
                 HStack {
-                    Button("返回") { page = nil }.keyboardShortcut(.cancelAction)
                     Spacer()
                     if pending != nil {
                         ProgressView().controlSize(.small)
@@ -189,7 +188,7 @@ struct DisconnectAccount: View {
                 .foregroundStyle(.secondary)
             if let error { Text(error).foregroundStyle(.orange) }
             HStack {
-                Button("取消") { page = nil }.keyboardShortcut(.cancelAction)
+                Button("取消") { page = .projects(account, nil) }
                 Button("退出登录", role: .destructive) {
                     Task {
                         do {
