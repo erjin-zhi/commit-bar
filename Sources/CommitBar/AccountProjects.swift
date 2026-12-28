@@ -100,13 +100,13 @@ struct AccountProjects: View {
                     .frame(maxHeight: .infinity)
                 }
                 VStack(alignment: .leading, spacing: 7) {
-                    Text(model.fetching == nil ? "仅同步勾选项目。已添加的同地址项目会改用此账号。" : "请等待当前同步完成后再添加。")
+                    Text(!model.isSyncing ? "仅同步勾选项目。已添加的同地址项目会改用此账号。" : "请等待当前同步完成后再添加。")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     HStack {
                         Text("已选 \(picked.count) / 共 \(repositories.count) 个").monospacedDigit().foregroundStyle(.secondary)
                         Spacer()
                         Button("添加并同步", action: add).keyboardShortcut(.defaultAction)
-                            .buttonStyle(.borderedProminent).disabled(picked.isEmpty || model.fetching != nil)
+                            .buttonStyle(.borderedProminent).disabled(picked.isEmpty || model.isSyncing)
                     }
                 }
             }

@@ -40,10 +40,10 @@ private let directory: AccountStore.Discover = { server, token in
 @MainActor
 final class AccountTests: XCTestCase {
     private func waitForSync(_ model: AppModel) async throws {
-        for _ in 0..<300 where model.fetching != nil || model.reading {
+        for _ in 0..<300 where model.isSyncing || model.reading {
             try await Task.sleep(for: .milliseconds(10))
         }
-        XCTAssertNil(model.fetching)
+        XCTAssertFalse(model.isSyncing)
         XCTAssertFalse(model.reading)
     }
 
@@ -141,6 +141,36 @@ final class AccountTests: XCTestCase {
         XCTAssertNil(restored.project?.accountID)
         XCTAssertEqual(restored.project?.id, first.id)
         XCTAssertEqual(downloads.usingToken.suffix(2), [true, false])
+    }
+
+    func testRefreshUsesEachAccountAndNeverFallsBackForDisconnectedProjects() async throws {
+        let suite = "AccountTest.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AccountStore(defaults: defaults, vault: MemoryVault(), discover: directory)
+        let (hub, _) = try await store.connect(server: ForgeServer(forge: .github), token: "sample")
+        let labServer = try ForgeServer(forge: .gitlab, address: "https://git.example.org:8443/lab")
+        let (lab, _) = try await store.connect(server: labServer, token: "sample")
+        let github = try Project(remote: "https://github.com/team/app.git", accountID: hub.id)
+        let gitlab = try Project(remote: "https://git.example.org:8443/lab/team/app.git", accountID: lab.id)
+        let manual = try Project(remote: "git@host:team/app.git")
+        var disconnected = try Project(remote: "https://github.com/other/repo.git", accountID: UUID())
+        disconnected.synchronizedAt = .distantPast
+        var prefs = Preferences()
+        prefs.projects = [github, gitlab, manual, disconnected]
+        defaults.set(try JSONEncoder().encode(prefs), forKey: "workspace.v1")
+        let model = AppModel(defaults: defaults, accountStore: store,
+                             cache: FileManager.default.temporaryDirectory.appending(path: suite),
+                             synchronize: { address, _, auth in
+            XCTAssertNotEqual(address, "https://github.com/other/repo.git")
+            XCTAssertEqual(auth != nil, address != manual.location)
+        })
+        model.refresh()
+        try await waitForSync(model)
+        XCTAssertEqual(model.lastSync?.succeeded, 3)
+        XCTAssertEqual(model.lastSync?.failed, 1)
+        XCTAssertEqual(model.prefs.projects.last, disconnected)
+        XCTAssertTrue(model.warning?.contains("断开") == true)
     }
 
     func testStoppingBatchLeavesRemainingProjectsAvailableForRetry() async throws {

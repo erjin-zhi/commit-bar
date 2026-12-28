@@ -98,9 +98,11 @@ final class AppModel {
     private(set) var report: Report?
     private(set) var pendingStats: Statistics?
     private(set) var updated: Date?
-    private(set) var fetching: UUID?
-    private(set) var batchProgress: String?
-    @ObservationIgnored private var stopAfterCurrent = false
+    private(set) var batchProgress: SyncBatch?
+    private(set) var lastSync: SyncSummary?
+    var isSyncing: Bool { batchProgress != nil }
+    var fetching: Set<UUID> { batchProgress?.active ?? [] }
+    private static let credentialQueue = DispatchQueue(label: "my.commit-bar.credentials", qos: .userInitiated)
     let accountStore: AccountStore
     typealias Synchronize = @Sendable (String, URL, GitAuthorization?) throws -> Void
     private let synchronize: Synchronize
@@ -116,7 +118,6 @@ final class AppModel {
     var accountPage: AccountPage?
     private(set) var cleanupRequest: CleanupRequest?
     private(set) var cleaning = false
-    @ObservationIgnored private var skipInBatch: Set<UUID> = []
     private let trash: @Sendable (URL) throws -> Void
 
     @ObservationIgnored private let defaults: UserDefaults
@@ -165,6 +166,7 @@ final class AppModel {
     func select(_ id: UUID?) {
         guard id == nil || prefs.projects.contains(where: { $0.id == id }) else { return }
         prefs.selection = id
+        lastSync = nil
         choosingScope = false
         adding = false
         accountPage = nil
@@ -199,6 +201,7 @@ final class AppModel {
     }
 
     func setScope(_ ids: Set<UUID>) {
+        lastSync = nil
         let valid = Set(prefs.projects.map(\.id))
         let selected = ids.intersection(valid)
         subset = selected == valid ? [] : selected
@@ -236,7 +239,7 @@ final class AppModel {
     }
 
     func addRemote() {
-        guard !cleaning else { return }
+        guard !cleaning, !isSyncing else { return }
         do {
             let item = try Project(remote: draft)
             prefs.add(item)
@@ -297,13 +300,13 @@ final class AppModel {
     func cleanProjects(_ ids: Set<UUID>, action: CleanupAction) async -> Set<UUID> {
         guard !cleaning else { return ids }
         let targets = prefs.projects.filter { ids.contains($0.id) && (action == .remove || $0.isRemote) }
-        let idle = targets.filter { $0.id != fetching }
-        let busy = Set(targets.filter { $0.id == fetching }.map(\.id))
+        let busy = fetching.intersection(ids)
+        let idle = targets.filter { !busy.contains($0.id) }
         guard !idle.isEmpty else { return busy }
         cleaning = true
         readTask?.cancel()
         reading = false
-        if fetching != nil { skipInBatch.formUnion(idle.map(\.id)) }
+        batchProgress?.skip(Set(idle.map(\.id)))
         let failures = await workspace.clean(idle, trash: trash).union(busy)
         let completed = Set(idle.map(\.id)).subtracting(failures)
         if !completed.isEmpty {
@@ -398,13 +401,18 @@ final class AppModel {
     }
 
     func refresh() {
-        if project?.isRemote == true { syncRemote() }
-        else { check(force: true) }
+        guard !isSyncing, !cleaning else { return }
+        let remotes = visible.filter(\.isRemote)
+        if remotes.isEmpty {
+            check(force: true)
+        } else {
+            syncRemotes(remotes, isRefresh: true)
+        }
     }
 
-    func check(force: Bool = false) {
+    func check(force: Bool = false, allowAutoSync: Bool = true) {
         guard !prefs.projects.isEmpty, !reading, !cleaning else { return }
-        if let item = project, item.needsSync(now: .now, lastAttempt: lastAttempt[item.id]) {
+        if allowAutoSync, let item = project, item.needsSync(now: .now, lastAttempt: lastAttempt[item.id]) {
             syncRemote()
         }
         let query = Query(projects: visible, span: prefs.span, branch: branch, email: email)
@@ -436,7 +444,7 @@ final class AppModel {
     }
 
     func importRepositories(_ repositories: [ForgeRepository], from account: Account) throws {
-        guard fetching == nil, !cleaning else { throw AccountError.busy }
+        guard !isSyncing, !cleaning else { throw AccountError.busy }
         guard accountStore.accounts.contains(account) else { throw AccountError.disconnected }
         var seen: Set<String> = []
         let items = try repositories.filter { seen.insert($0.cloneURL).inserted }.map {
@@ -456,8 +464,11 @@ final class AppModel {
     }
 
     func stopBatch() {
-        stopAfterCurrent = true
-        batchProgress = "当前项目同步后停止"
+        batchProgress?.stop()
+    }
+
+    func dismissSyncSummary() {
+        lastSync = nil
     }
 
     private func syncRemote() {
@@ -465,52 +476,63 @@ final class AppModel {
         syncRemotes([item])
     }
 
-    private func syncRemotes(_ items: [Project]) {
-        guard let first = items.first, fetching == nil, !cleaning else { return }
-        skipInBatch.removeAll()
-        fetching = first.id
-        stopAfterCurrent = false
+    private func syncRemotes(_ items: [Project], isRefresh: Bool = false) {
+        guard !items.isEmpty, !isSyncing, !cleaning else { return }
         warning = nil
-        Task {
-            var failures: [String] = []
-            var changed: Set<UUID> = []
-            for (index, item) in items.enumerated() {
-                if stopAfterCurrent { break }
-                // A queued project can be removed while the preceding project is in flight.
-                guard !skipInBatch.contains(item.id), prefs.projects.contains(where: { $0.id == item.id }) else { continue }
-                fetching = item.id
-                lastAttempt[item.id] = .now
-                if items.count > 1 { batchProgress = "正在同步 \(index + 1)/\(items.count) · \(item.name)" }
-                let folder = item.repository(in: cache)
+        lastSync = nil
+        batchProgress = SyncBatch(items, isRefresh: isRefresh)
+        startPendingSyncs()
+    }
+
+    private func startPendingSyncs() {
+        // Claim each slot before dispatching so a concurrent cleanup cannot take its folder.
+        while let item = batchProgress?.takeNext() {
+            lastAttempt[item.id] = .now
+            let folder = item.repository(in: cache)
+            let account = item.accountID.flatMap(accountStore.account(for:))
+            let credentials = Self.credentialQueue
+            // Process waits synchronously. Keep it off Swift's cooperative thread pool
+            // and serialize Keychain access so account prompts don't overlap.
+            DispatchQueue.global(qos: .userInitiated).async { [vault = accountStore.vault, synchronize] in
+                let failure: String?
                 do {
-                    let account = item.accountID.flatMap(accountStore.account(for:))
-                    try await Task.detached(priority: .userInitiated) { [vault = accountStore.vault, synchronize] in
-                        if item.accountID != nil && account == nil { throw AccountError.disconnected }
-                        let auth = try account?.authorization(in: vault)
-                        try synchronize(item.location, folder, auth)
-                    }.value
-                    if let i = prefs.projects.firstIndex(where: { $0.id == item.id }) {
-                        prefs.projects[i].synchronizedAt = .now
-                        changed.insert(item.id)
-                        save()
+                    if item.accountID != nil && account == nil { throw AccountError.disconnected }
+                    let auth = try account.map { account in
+                        try credentials.sync { try account.authorization(in: vault) }
                     }
+                    try synchronize(item.location, folder, auth)
+                    failure = nil
                 } catch {
-                    failures.append("\(item.name) · \(error.localizedDescription)")
+                    failure = error.localizedDescription
                 }
+                Task { @MainActor in self.finishSync(item, error: failure) }
             }
-            batchProgress = nil
-            skipInBatch.removeAll()
-            fetching = nil
-            if let failure = failures.first, items.count > 1 || visible.contains(where: { $0.id == first.id }) {
-                warning = failures.count == 1 ? failure : "\(failures.count) 个项目同步失败。\(failure)"
-            }
-            // Refresh the aggregate once per batch. Each changed project invalidates
-            // its own log via synchronizedAt, leaving unrelated cached histories warm.
-            if visible.contains(where: { changed.contains($0.id) }) {
-                readTask?.cancel()
-                reading = false
-                check()
-            }
+        }
+    }
+
+    private func finishSync(_ item: Project, error: String?) {
+        batchProgress?.finish(item, error: error)
+        if error == nil, let i = prefs.projects.firstIndex(where: { $0.id == item.id }) {
+            prefs.projects[i].synchronizedAt = .now
+            save()
+        }
+        startPendingSyncs()
+        guard let batch = batchProgress, batch.active.isEmpty else { return }
+        batchProgress = nil
+        if batch.isRefresh || batch.total > 1 {
+            lastSync = SyncSummary(succeeded: batch.succeeded, failed: batch.failed,
+                                   skipped: batch.skipped, finishedAt: .now)
+        }
+        if let failure = batch.firstFailure, batch.total > 1 || visible.contains(where: { $0.id == item.id }) {
+            warning = batch.failed == 1 ? failure : "\(batch.failed) 个项目同步失败。\(failure)"
+        }
+
+        // Recompute once for the current view, including local changes and any
+        // previously cached snapshots retained after a failed manual refresh.
+        if batch.isRefresh || batch.succeeded > 0 {
+            readTask?.cancel()
+            reading = false
+            check(force: batch.isRefresh, allowAutoSync: false)
         }
     }
 }

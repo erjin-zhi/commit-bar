@@ -78,8 +78,8 @@ struct RemoveProjectButton: View {
             Image(systemName: "trash").frame(width: 32, height: 34).contentShape(.rect)
         }
         .buttonStyle(MotionButtonStyle()).foregroundStyle(.red)
-        .disabled(model.fetching == id)
-        .help(model.fetching == id ? "正在同步，请稍后移除" : "从提交簿移除「\(name)」")
+        .disabled(model.fetching.contains(id))
+        .help(model.fetching.contains(id) ? "正在同步，请稍后移除" : "从提交簿移除「\(name)」")
         .accessibilityLabel("移除 \(name)")
     }
 }
@@ -93,11 +93,11 @@ struct CleanupMenu: View {
         if item.isRemote {
             Button("清除同步缓存…", systemImage: "externaldrive.badge.minus") {
                 model.requestCleanup([item.id], action: .clearCache)
-            }.disabled(model.fetching == item.id)
+            }.disabled(model.fetching.contains(item.id))
         }
         Button("移除项目…", systemImage: "trash", role: .destructive) {
             model.requestCleanup([item.id], action: .remove)
-        }.disabled(model.fetching == item.id)
+        }.disabled(model.fetching.contains(item.id))
     }
 }
 
@@ -178,7 +178,7 @@ struct ProjectManager: View {
         let projects = model.prefs.projects
         let items = filter.items(in: projects, accounts: model.accountStore.accounts, pinned: model.pinned,
                                  sizes: usage?.sizes ?? [:])
-        let available = Set(items.lazy.filter { $0.id != model.fetching }.map(\.id))
+        let available = Set(items.lazy.filter { !model.fetching.contains($0.id) }.map(\.id))
         let selected = available.intersection(picked)
         let remote = Set(items.lazy.filter { $0.isRemote && selected.contains($0.id) }.map(\.id))
         VStack(spacing: 8) {
@@ -223,7 +223,7 @@ struct ProjectManager: View {
         .task(id: model.cleaning ? [] : projects) {
             guard !model.cleaning else { return }
             // Coalesce rapid batch completions. Search and selection reuse the same scan.
-            if usage != nil, model.fetching != nil {
+            if usage != nil, model.isSyncing {
                 try? await Task.sleep(for: .milliseconds(300))
             }
             guard !Task.isCancelled, let sizes = try? await model.cacheSizes(for: projects),
@@ -248,7 +248,7 @@ private struct ManagedProjectRow: View {
     @Environment(\.palette) private var palette
 
     private var status: String {
-        if model.fetching == item.id { return "同步中" }
+        if model.fetching.contains(item.id) { return "同步中" }
         guard item.isRemote else { return "本地" }
         return item.synchronizedAt == nil ? "无快照" : "已同步"
     }
@@ -270,7 +270,7 @@ private struct ManagedProjectRow: View {
                     }
                 }.padding(.leading, 10).padding(.vertical, 9).contentShape(.rect)
             }
-            .buttonStyle(MotionButtonStyle()).help(item.location).disabled(model.fetching == item.id)
+            .buttonStyle(MotionButtonStyle()).help(item.location).disabled(model.fetching.contains(item.id))
             .accessibilityAddTraits(selected ? .isSelected : [])
             RemoveProjectButton(model: model, id: item.id, name: item.name)
         }
@@ -288,7 +288,7 @@ struct CleanupConfirmation: View {
     private var explanation: String {
         if request.failed { return "未能安全移到废纸篓。以下项目已保留，请检查缓存目录和文件权限后重试。" }
         if request.action == .clearCache {
-            return "缓存将移到废纸篓。保留项目和账号，关闭自动同步。需要时可手动重新同步。"
+            return "缓存将移到废纸篓。保留项目和账号，关闭自动同步。手动刷新包含这些项目的范围时，会重新下载缓存。"
         }
         if request.projects.contains(where: \.isRemote) {
             return "从提交簿移除所列项目，并将远程项目的缓存移到废纸篓。本地源码、远端仓库和登录账号都会保留。"
@@ -297,7 +297,7 @@ struct CleanupConfirmation: View {
     }
 
     var body: some View {
-        let busy = request.projects.contains { $0.id == model.fetching }
+        let busy = request.projects.contains { model.fetching.contains($0.id) }
         VStack(spacing: 15) {
             Spacer(minLength: 0)
             Image(systemName: request.action == .remove ? "trash" : "externaldrive.badge.minus")

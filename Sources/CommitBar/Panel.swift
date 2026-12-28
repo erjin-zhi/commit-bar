@@ -57,18 +57,11 @@ struct Panel: View {
             } else {
                 ProjectStrip(model: model)
                 Filters(model: model)
-                if let progress = model.batchProgress {
-                    HStack {
-                        ProgressView().controlSize(.mini)
-                        Text(progress).lineLimit(1).truncationMode(.middle)
-                        Spacer()
-                        Button("停止后续同步", action: model.stopBatch).controlSize(.small)
-                    }.font(.caption).padding(.top, 6)
-                }
+                SyncStatus(model: model)
                 if let warning = model.warning {
                     Notice(text: warning) { model.warning = nil }
                 }
-                if model.batchProgress == nil, let report = model.report, !report.errors.isEmpty, report.available > 0 || model.comparing {
+                if !model.isSyncing, !model.reading, let report = model.report, !report.errors.isEmpty, report.available > 0 || model.comparing {
                     Notice(text: "仅统计了 \(report.available) 个项目。\(report.errors.joined(separator: " "))")
                 }
                 // Switching repository should not tear down the tabs or reset the number transitions.
@@ -120,18 +113,79 @@ struct Panel: View {
                     ))
             }
         } else if let project = model.project, project.isRemote, project.synchronizedAt == nil,
-                  model.report?.available == 0, model.fetching == nil {
+                  model.report?.available == 0, !model.isSyncing {
             VStack(spacing: 12) {
                 Label("尚无本机快照", systemImage: "icloud.and.arrow.down").font(.headline)
                 Text("同步此项目后即可查看提交历史。").foregroundStyle(.secondary)
                 Button("同步此项目", action: model.refresh)
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if let report = model.report, model.fetching == nil {
+        } else if let report = model.report, !model.isSyncing {
             EmptyPanel(symbol: "exclamationmark.triangle", title: "暂时读不到提交",
                        message: report.errors.joined(separator: "\n"))
         } else {
-            ReadProgress(syncing: model.fetching != nil)
+            ReadProgress(syncing: model.isSyncing)
         }
+    }
+}
+
+private struct SyncStatus: View {
+    let model: AppModel
+    @Environment(\.palette) private var palette
+
+    var body: some View {
+        if let batch = model.batchProgress {
+            VStack(spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(batch.stopping ? "正在停止" : "正在同步 \(batch.completed)/\(batch.total)")
+                        .fontWeight(.semibold)
+                    if batch.total == 1, let item = model.prefs.projects.first(where: { batch.active.contains($0.id) }) {
+                        Text(item.name).truncationMode(.middle).foregroundStyle(.secondary)
+                    } else {
+                        Text("\(batch.active.count) 个进行中").foregroundStyle(.secondary)
+                    }
+                    if batch.failed > 0 { Text("失败 \(batch.failed)").foregroundStyle(.orange) }
+                    Spacer(minLength: 0)
+                    if batch.canStop {
+                        Button("停止后续同步", action: model.stopBatch).controlSize(.small)
+                            .help("不再开始新任务，正在同步的仓库会继续完成")
+                    }
+                }.frame(height: 20)
+                if batch.total > 1 {
+                    ProgressView(value: Double(batch.completed), total: Double(batch.total))
+                        .progressViewStyle(SyncProgressStyle(color: palette.ink))
+                        .accessibilityLabel("远程仓库同步进度")
+                }
+            }
+            .lineLimit(1).font(.caption.monospacedDigit()).padding(.top, 5)
+        } else if let result = model.lastSync {
+            HStack(spacing: 6) {
+                Image(systemName: result.failed > 0 ? "exclamationmark.triangle.fill" :
+                        (result.skipped > 0 ? "stop.circle.fill" : "checkmark.circle.fill"))
+                    .foregroundStyle(result.failed > 0 ? Color.orange : palette.ink)
+                Text("\(Stamp.time.string(from: result.finishedAt)) 同步 · 成功 \(result.succeeded) · 失败 \(result.failed)")
+                if result.skipped > 0 { Text("· 跳过 \(result.skipped)") }
+                Spacer(minLength: 0)
+                Button("关闭同步结果", systemImage: "xmark", action: model.dismissSyncSummary)
+                    .labelStyle(.iconOnly).buttonStyle(.plain).foregroundStyle(.secondary)
+            }
+            .font(.caption.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.85)
+            .padding(.horizontal, 9).frame(height: 26)
+            .background(palette.ink.opacity(0.09), in: .rect(cornerRadius: 9))
+            .padding(.top, 6)
+        }
+    }
+}
+
+private struct SyncProgressStyle: ProgressViewStyle {
+    let color: Color
+
+    func makeBody(configuration: Configuration) -> some View {
+        GeometryReader { bounds in
+            Capsule().fill(color.opacity(0.16))
+                .overlay(alignment: .leading) {
+                    Capsule().fill(color).frame(width: bounds.size.width * (configuration.fractionCompleted ?? 0))
+                }
+        }.frame(height: 5)
     }
 }
 
@@ -206,9 +260,11 @@ private struct Header: View {
                     Button { model.adding = true } label: {
                         ToolIcon(name: "plus")
                     }.accessibilityLabel("添加项目").help("添加项目")
-                    if model.fetching != nil && model.project?.isRemote == true {
-                        ProgressView().controlSize(.small).frame(width: 30, height: 30).help("正在同步远程项目")
+                    if model.isSyncing || (model.reading && model.lastSync != nil) {
+                        ProgressView().controlSize(.small).frame(width: 30, height: 30)
+                            .help(model.isSyncing ? "正在同步远程项目" : "正在更新统计")
                     } else {
+                        let count = model.visible.lazy.filter(\.isRemote).count
                         Button {
                             turns += 1
                             model.refresh()
@@ -216,7 +272,7 @@ private struct Header: View {
                             ToolIcon(name: "arrow.clockwise", turn: turns)
                         }
                         .accessibilityLabel("刷新")
-                        .help(model.project?.isRemote == true ? "同步远程仓库" : "重新读取本地数据和已有快照")
+                        .help(count > 0 ? "同步当前范围内的 \(count) 个远程仓库并刷新统计" : "重新读取本地提交记录")
                         .disabled(model.reading)
                     }
                 }
@@ -331,6 +387,10 @@ private struct Footer: View {
     let model: AppModel
 
     private var message: String {
+        if let batch = model.batchProgress, model.managing || model.adding || model.choosingScope {
+            return batch.stopping ? "正在停止同步" : "正在同步 \(batch.completed)/\(batch.total)"
+        }
+        if model.reading && model.lastSync != nil { return "正在更新统计…" }
         if let item = model.project, item.isRemote {
             let sync = item.automaticSync ? "自动同步" : "远程快照"
             return item.synchronizedAt.map { "\(sync) · \(Stamp.dateTime.string(from: $0))" } ?? "尚未同步"

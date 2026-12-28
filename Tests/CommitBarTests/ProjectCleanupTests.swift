@@ -97,10 +97,10 @@ final class ProjectCleanupTests: XCTestCase {
     }
 
     private func waitForIdle(_ model: AppModel) async throws {
-        for _ in 0..<500 where model.fetching != nil || model.reading {
+        for _ in 0..<500 where model.isSyncing || model.reading {
             try await Task.sleep(for: .milliseconds(10))
         }
-        XCTAssertNil(model.fetching)
+        XCTAssertFalse(model.isSyncing)
         XCTAssertFalse(model.reading)
     }
 
@@ -256,7 +256,7 @@ final class ProjectCleanupTests: XCTestCase {
         for _ in 0..<200 where !entered.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertTrue(model.cleaning)
         model.refresh()
-        XCTAssertNil(model.fetching)
+        XCTAssertFalse(model.isSyncing)
         XCTAssertThrowsError(try model.importRepositories([repo], from: account))
         let busy = await model.cleanProjects([project.id], action: .remove)
         XCTAssertEqual(busy, [project.id])
@@ -266,6 +266,35 @@ final class ProjectCleanupTests: XCTestCase {
         try await waitForIdle(model)
         XCTAssertEqual(model.prefs.projects.map(\.id), [project.id])
         XCTAssertNil(model.project?.synchronizedAt)
+    }
+
+    func testParallelRefreshProtectsAllActiveCachesAndSkipsCleanedQueueEntries() async throws {
+        let fixture = try CleanupFixture()
+        defer { fixture.tearDown() }
+        let projects = try (0..<8).map { try fixture.remote("app\($0)") }
+        let active = Set(projects.prefix(5).map(\.id))
+        let gate = DispatchSemaphore(value: 0)
+        defer { for _ in projects { gate.signal() } }
+        let calls = OSAllocatedUnfairLock(initialState: Set<String>())
+        let model = try fixture.model(projects, synchronize: { address, _, _ in
+            calls.withLock { _ = $0.insert(address) }
+            XCTAssertEqual(gate.wait(timeout: .now() + 10), .success)
+        })
+        model.refresh()
+        XCTAssertEqual(model.fetching, active)
+        let failed = await model.cleanProjects(active.union([projects[5].id]), action: .remove)
+        XCTAssertEqual(failed, active)
+        let uncleared = await model.cleanProjects(active.union([projects[6].id]), action: .clearCache)
+        XCTAssertEqual(uncleared, active)
+        XCTAssertEqual(model.batchProgress?.skipped, 2)
+        for _ in projects { gate.signal() }
+        try await waitForIdle(model)
+        XCTAssertEqual(calls.withLock { $0 }, Set((projects.prefix(5) + [projects[7]]).map(\.location)))
+        XCTAssertEqual(model.lastSync?.succeeded, 6)
+        XCTAssertEqual(model.lastSync?.skipped, 2)
+        XCTAssertFalse(model.prefs.projects.contains { $0.id == projects[5].id })
+        XCTAssertNil(model.prefs.projects.first { $0.id == projects[6].id }?.synchronizedAt)
+        XCTAssertEqual(try fixture.model().prefs, model.prefs)
     }
 
     func testBusyProjectIsProtectedAndQueuedProjectsCannotBeRecreatedByBatch() async throws {
@@ -290,7 +319,7 @@ final class ProjectCleanupTests: XCTestCase {
         })
         try model.importRepositories(repos, from: account)
         for _ in 0..<200 where calls.withLock({ $0.isEmpty }) { try await Task.sleep(for: .milliseconds(10)) }
-        XCTAssertEqual(model.fetching, active.id)
+        XCTAssertEqual(model.fetching, [active.id])
         XCTAssertThrowsError(try model.importRepositories(repos, from: account))
         let failed = await model.cleanProjects([active.id, remove.id], action: .remove)
         XCTAssertEqual(failed, [active.id])

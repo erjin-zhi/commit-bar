@@ -72,7 +72,7 @@ struct AddProject: View {
     }
 
     private var canSync: Bool {
-        model.fetching == nil && !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !model.isSyncing && !model.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 }
 
