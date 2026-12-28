@@ -70,6 +70,9 @@ final class AccountStore {
     let vault: any TokenVault
     private let discover: Discover
     private(set) var saving = false
+    private static let credentialQueue = DispatchQueue(label: "my.commit-bar.credentials", qos: .userInitiated)
+    @ObservationIgnored private var syncReads: [UUID: Task<GitAuthorization, Error>] = [:]
+    @ObservationIgnored private var changingCredential: UUID?
 
     init(defaults: UserDefaults, vault: any TokenVault = KeychainTokenVault(),
          discover: @escaping Discover = { server, token in
@@ -86,6 +89,48 @@ final class AccountStore {
 
     func account(for id: UUID) -> Account? {
         accounts.first { $0.id == id }
+    }
+
+    // Share in-flight reads as well as results, including a cancelled Keychain
+    // prompt. One cancelled prompt should not cause the next project to ask again.
+    func syncAuthorization(for id: UUID) async throws -> GitAuthorization {
+        guard let account = account(for: id) else { throw AccountError.disconnected }
+        guard changingCredential != id else { throw AccountError.busy }
+        let read: Task<GitAuthorization, Error>
+        if let existing = syncReads[id] {
+            read = existing
+        } else {
+            read = Task { [vault] in
+                try await withCheckedThrowingContinuation { continuation in
+                    Self.credentialQueue.async {
+                        continuation.resume(with: Result { try account.authorization(in: vault) })
+                    }
+                }
+            }
+            syncReads[id] = read
+        }
+        let result = await read.result
+        guard self.account(for: id) == account else { throw AccountError.disconnected }
+        // Replacing a token can leave all of the account metadata unchanged.
+        guard syncReads[id] == read else { throw AccountError.busy }
+        return try result.get()
+    }
+
+    func endSync() {
+        syncReads.removeAll()
+    }
+
+    private func updateAccounts(_ next: [Account], changing id: UUID,
+                                write: @escaping @Sendable (any TokenVault) throws -> Void) async throws {
+        let data = try JSONEncoder().encode(next)
+        changingCredential = id
+        syncReads[id] = nil
+        defer { changingCredential = nil }
+        try await Task.detached(priority: .userInitiated) { [vault] in
+            try write(vault)
+        }.value
+        accounts = next
+        defaults.set(data, forKey: key)
     }
 
     /// Discover every page before saving. Failed logins and partial lists leave an
@@ -108,12 +153,9 @@ final class AccountStore {
         var next = accounts
         if let i = next.firstIndex(where: { $0.id == account.id }) { next[i] = account }
         else { next.append(account) }
-        let data = try JSONEncoder().encode(next)
-        try await Task.detached(priority: .userInitiated) { [vault] in
+        try await updateAccounts(next, changing: account.id) { vault in
             try account.save(token, in: vault)
-        }.value
-        accounts = next
-        defaults.set(data, forKey: key)
+        }
         return (account, listing.repositories)
     }
 
@@ -133,11 +175,8 @@ final class AccountStore {
         saving = true
         defer { saving = false }
         let next = accounts.filter { $0.id != account.id }
-        let data = try JSONEncoder().encode(next)
-        try await Task.detached(priority: .userInitiated) { [vault] in
+        try await updateAccounts(next, changing: account.id) { vault in
             try vault.remove(for: account.id)
-        }.value
-        accounts = next
-        defaults.set(data, forKey: key)
+        }
     }
 }

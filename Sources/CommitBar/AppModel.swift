@@ -102,7 +102,6 @@ final class AppModel {
     private(set) var lastSync: SyncSummary?
     var isSyncing: Bool { batchProgress != nil }
     var fetching: Set<UUID> { batchProgress?.active ?? [] }
-    private static let credentialQueue = DispatchQueue(label: "my.commit-bar.credentials", qos: .userInitiated)
     let accountStore: AccountStore
     typealias Synchronize = @Sendable (String, URL, GitAuthorization?) throws -> Void
     private let synchronize: Synchronize
@@ -489,23 +488,24 @@ final class AppModel {
         while let item = batchProgress?.takeNext() {
             lastAttempt[item.id] = .now
             let folder = item.repository(in: cache)
-            let account = item.accountID.flatMap(accountStore.account(for:))
-            let credentials = Self.credentialQueue
-            // Process waits synchronously. Keep it off Swift's cooperative thread pool
-            // and serialize Keychain access so account prompts don't overlap.
-            DispatchQueue.global(qos: .userInitiated).async { [vault = accountStore.vault, synchronize] in
-                let failure: String?
+            Task { [synchronize] in
                 do {
-                    if item.accountID != nil && account == nil { throw AccountError.disconnected }
-                    let auth = try account.map { account in
-                        try credentials.sync { try account.authorization(in: vault) }
+                    let auth: GitAuthorization?
+                    if let id = item.accountID {
+                        auth = try await accountStore.syncAuthorization(for: id)
+                    } else {
+                        auth = nil
                     }
-                    try synchronize(item.location, folder, auth)
-                    failure = nil
+                    // Process waits synchronously. Keep it off Swift's cooperative pool.
+                    try await withCheckedThrowingContinuation { continuation in
+                        DispatchQueue.global(qos: .userInitiated).async {
+                            continuation.resume(with: Result { try synchronize(item.location, folder, auth) })
+                        }
+                    }
+                    finishSync(item, error: nil)
                 } catch {
-                    failure = error.localizedDescription
+                    finishSync(item, error: error.localizedDescription)
                 }
-                Task { @MainActor in self.finishSync(item, error: failure) }
             }
         }
     }
@@ -518,6 +518,7 @@ final class AppModel {
         }
         startPendingSyncs()
         guard let batch = batchProgress, batch.active.isEmpty else { return }
+        accountStore.endSync()
         batchProgress = nil
         if batch.isRefresh || batch.total > 1 {
             lastSync = SyncSummary(succeeded: batch.succeeded, failed: batch.failed,
