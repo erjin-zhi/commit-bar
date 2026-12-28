@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>每一次提交，都算数。</strong><br>
-  <sub>在 Mac 菜单栏看清每个仓库的提交节奏。</sub>
+  <sub>在 Mac 菜单栏一起看本地、GitHub 和 GitLab 仓库的提交趋势。</sub>
 </p>
 
 <p align="center">
@@ -19,6 +19,8 @@
   <a href="https://github.com/erjin-zhi/commit-bar/releases/latest"><strong>下载最新版</strong></a> ·
   <a href="#安装">安装说明</a> ·
   <a href="#从今天的数字查到某次提交">使用指南</a> ·
+  <a href="#用-token-连接账号">连接账号</a> ·
+  <a href="#管理项目与清除缓存">项目管理</a> ·
   <a href="https://github.com/erjin-zhi/commit-bar/issues">反馈</a>
 </p>
 
@@ -58,7 +60,12 @@ brew install --cask erjin-zhi/tap/commit-bar
 | 调整外观 | 点调色板选主题色和菜单栏图标。macOS 26 起支持 Liquid Glass，动画跟随系统「减弱动态效果」设置 |
 
 <details>
-<summary>查看更多截图 · 八仓库对比与分支统计</summary>
+<summary>查看更多截图 · 批量刷新、缓存管理、多仓库对比与分支统计</summary>
+
+<p align="center">
+  <img src="docs/batch-refresh.png" width="46%" alt="同步 16 个远程仓库，显示已处理数量和正在同步的仓库数">
+  <img src="docs/manage-projects.png" width="46%" alt="按 GitHub 来源筛选仓库，查看缓存总量及所选项目占用的空间">
+</p>
 
 <p align="center">
   <img src="docs/comparison-dark.png" width="46%" alt="近七天八个仓库的趋势对比">
@@ -123,7 +130,7 @@ brew install --cask erjin-zhi/tap/commit-bar
 - 每个提交哈希计一次，包括合并提交。相同哈希跨分支、跨仓库只算一次。不同哈希的 cherry-pick 或 rebase 结果会分别计算。
 - 分支页按各分支能追溯到的提交计数。选择某一分支后，概览、每日和记录只看该分支，分支页仍列出所有分支供比较。
 - 记录里的分支来自当前所选来源，合并后同一次提交可能出现在多个分支。Git 提交本身不保存创建时所在的分支。多仓库视图中，展开标签可区分不同仓库中的同名分支。
-- 按 Git 提交者时间和 Mac 本地时区归入自然日及 24 个小时。时间筛选含今天，支持近 7、30、90 天及全部时间。超过 90 天时趋势图展示最近 90 天，每日列表和时段统计覆盖完整选择范围。
+- 按 Git 提交者时间和 Mac 本地时区归入自然日及 24 个小时。记录页只为非当年的日期显示年份。时间筛选含今天，支持近 7、30、90 天及全部时间。超过 90 天时趋势图展示最近 90 天，每日列表和时段统计覆盖完整选择范围。
 - 今日与累计均跟随项目、来源、分支和作者。未提交的编辑、标签独有的历史和今天之后的日期不计。浅克隆只显示已有历史。
 - 提交次数反映代码入库的频率。一次保存、一次 AI 对话和一次推送都可能对应零条或多条提交。
 
