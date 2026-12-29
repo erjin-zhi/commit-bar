@@ -13,6 +13,20 @@ final class PanelSizingTests: XCTestCase {
                        CGSize(width: 544, height: 664))
     }
 
+    func testRecentCommitsFitWholeRowsBelowTheCharts() {
+        let headerBottom: CGFloat = 316
+        func rows(_ height: CGFloat) -> Int {
+            RecentCommitLayout.limit(viewportHeight: height, headerBottom: headerBottom)
+        }
+
+        XCTAssertEqual(rows(226), 3) // Compact panels scroll the entire overview.
+        XCTAssertEqual(rows(403), 3)
+        XCTAssertEqual(rows(409.5), 3)
+        XCTAssertEqual(rows(410), 4)
+        XCTAssertEqual(rows(618), 13)
+        XCTAssertEqual(RecentCommitLayout.limit(viewportHeight: 618, headerBottom: 340), 12)
+    }
+
     func testRestoreAndReset() async throws {
         let name = "CommitBar.SizeTest.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))

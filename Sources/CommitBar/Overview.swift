@@ -82,6 +82,8 @@ struct SectionHeading: View {
     }
 }
 
+private enum OverviewSpace { case content }
+
 struct Overview: View {
     let report: Report
     let show: (Slice?) -> Void
@@ -97,23 +99,37 @@ struct Overview: View {
                     MiniChart(isDaily: false, data: Bucket.hours(stats.hours), show: show)
                         .help("按所选周期汇总每个小时的提交，点击查看明细")
                 }
-                RecentCommits(commits: stats.records.prefix(3), origins: report.origins, show: show)
+                RecentCommits(commits: stats.records, origins: report.origins, show: show)
             }
-            .padding(.bottom, 2)
+            .coordinateSpace(.named(OverviewSpace.content))
+            .padding(.bottom, RecentCommitLayout.bottomInset)
         }
         .scrollIndicators(.never)
         .scrollBounceBehavior(.basedOnSize)
     }
 }
 
+enum RecentCommitLayout {
+    static let rowHeight: CGFloat = 16
+    static let spacing: CGFloat = 7
+    static let bottomInset: CGFloat = 2
+    static let minimumRows = 3
+
+    static func limit(viewportHeight: CGFloat, headerBottom: CGFloat) -> Int {
+        let available = viewportHeight - headerBottom - bottomInset
+        return max(minimumRows, Int(available / (rowHeight + spacing)))
+    }
+}
+
 private struct RecentCommits: View {
     @Environment(\.palette) private var palette
-    let commits: ArraySlice<Commit>
+    @State private var limit = RecentCommitLayout.minimumRows
+    let commits: [Commit]
     let origins: [String: String]
     let show: (Slice?) -> Void
 
     var body: some View {
-        VStack(spacing: 7) {
+        VStack(spacing: RecentCommitLayout.spacing) {
             HStack {
                 SectionHeading(icon: "clock.arrow.circlepath", title: "最近提交")
                 Spacer()
@@ -124,11 +140,18 @@ private struct RecentCommits: View {
                     }.font(.system(size: 11))
                 }.buttonStyle(MotionButtonStyle()).foregroundStyle(.secondary)
             }
+            .onGeometryChange(for: Int.self) { proxy in
+                // Measure from the start of the content so scrolling never changes the preview.
+                RecentCommitLayout.limit(
+                    viewportHeight: proxy.bounds(of: .scrollView)?.height ?? 0,
+                    headerBottom: proxy.frame(in: .named(OverviewSpace.content)).maxY
+                )
+            } action: { limit = $0 }
             if commits.isEmpty {
                 Text("这段时间没有提交").font(.callout).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.top, 5)
             }
-            ForEach(commits) { commit in
+            ForEach(commits.prefix(limit)) { commit in
                 HStack(spacing: 7) {
                     if let origin = origins[commit.id] {
                         Text(origin).font(.system(size: 10.5, weight: .semibold)).lineLimit(1).truncationMode(.middle)
@@ -144,6 +167,7 @@ private struct RecentCommits: View {
                         .fixedSize()
                     CopyHash(commit: commit)
                 }
+                .frame(height: RecentCommitLayout.rowHeight)
                 .help("\(commit.author) · \(commit.title)")
             }
         }
