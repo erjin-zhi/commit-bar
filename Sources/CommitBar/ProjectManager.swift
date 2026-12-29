@@ -284,6 +284,7 @@ private struct ManagedProjectRow: View {
 struct CleanupConfirmation: View {
     let model: AppModel
     let request: CleanupRequest
+    @State private var listHeight: CGFloat?
 
     private var explanation: String {
         if request.failed { return "未能安全移到废纸篓。以下项目已保留，请检查缓存目录和文件权限后重试。" }
@@ -299,7 +300,6 @@ struct CleanupConfirmation: View {
     var body: some View {
         let busy = request.projects.contains { model.fetching.contains($0.id) }
         VStack(spacing: 15) {
-            Spacer(minLength: 0)
             Image(systemName: request.action == .remove ? "trash" : "externaldrive.badge.minus")
                 .font(.system(size: 26, weight: .medium)).foregroundStyle(.red)
             Text(request.failed ? "有 \(request.projects.count) 个项目未处理" :
@@ -315,9 +315,10 @@ struct CleanupConfirmation: View {
                         }.frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }.padding(12)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { listHeight = $0 }
             }
             .scrollBounceBehavior(.basedOnSize)
-            .frame(maxHeight: request.projects.count == 1 ? 76 : 210)
+            .frame(maxHeight: listHeight)
             .frosted(14)
             Text(explanation).font(.callout).foregroundStyle(.secondary)
                 .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
@@ -338,7 +339,8 @@ struct CleanupConfirmation: View {
                     }.buttonStyle(MotionButtonStyle()).disabled(busy).opacity(busy ? 0.45 : 1)
                 }
             }.disabled(model.cleaning)
-            Spacer(minLength: 0)
-        }.padding(16)
+        }
+        .padding(16)
+        .frame(maxHeight: .infinity)
     }
 }

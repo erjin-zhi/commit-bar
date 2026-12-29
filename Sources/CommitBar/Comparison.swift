@@ -39,9 +39,15 @@ private struct ComparisonColumns {
 struct Comparison: View {
     @Bindable var model: AppModel
     let report: Report
+    @State private var canScrollDown = false
     @Environment(\.palette) private var palette
     @Environment(\.panelWidth) private var panelWidth
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    nonisolated static func hasMoreBelow(contentHeight: CGFloat, viewport: CGRect) -> Bool {
+        // Ignore elastic overscroll at the top and fractional layout rounding at the bottom.
+        contentHeight > max(viewport.height, viewport.maxY) + 0.5
+    }
 
     private var rows: [ProjectSummary] {
         let text = model.search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -105,16 +111,24 @@ struct Comparison: View {
                     }
                     .animation(reduceMotion ? nil : .snappy(duration: 0.27), value: model.ranking)
                     .animation(reduceMotion ? nil : .snappy(duration: 0.27), value: model.pinned)
+                    .onGeometryChange(for: Bool.self) { proxy in
+                        guard let viewport = proxy.bounds(of: .scrollView) else { return false }
+                        return Self.hasMoreBelow(contentHeight: proxy.size.height, viewport: viewport)
+                    } action: { canScrollDown = $0 }
                 }.scrollIndicators(.never).scrollBounceBehavior(.basedOnSize)
             }
             HStack {
                 Image(systemName: "info.circle")
                 Text("各仓库独立计数，顶部合计按提交哈希去重。")
                 Spacer()
-                if summaries.count > 3 {
-                    Label("共 \(summaries.count) 个", systemImage: "chevron.down")
-                } else {
+                if summaries.isEmpty {
                     Text("⌘0 回到对比")
+                } else {
+                    Label {
+                        Text("共 \(summaries.count) 个")
+                    } icon: {
+                        Image(systemName: "chevron.down").opacity(canScrollDown ? 1 : 0)
+                    }
                 }
             }
             .font(.system(size: 10.5)).foregroundStyle(.secondary)

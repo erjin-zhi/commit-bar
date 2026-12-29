@@ -317,7 +317,6 @@ private struct Filters: View {
                     FilterLabel(symbol: "arrow.triangle.branch", text: model.branch ?? "全部分支", active: model.branch != nil)
                 }
                 .help(model.branch ?? "选择分支")
-                .frame(maxWidth: 120, alignment: .leading)
             }
             Spacer(minLength: 0)
             Menu {

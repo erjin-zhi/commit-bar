@@ -27,6 +27,20 @@ final class PanelSizingTests: XCTestCase {
         XCTAssertEqual(RecentCommitLayout.limit(viewportHeight: 618, headerBottom: 340), 12)
     }
 
+    func testComparisonArrowTracksResizeAndScrollPosition() {
+        func showsArrow(_ content: CGFloat, height: CGFloat, offset: CGFloat = 0) -> Bool {
+            Comparison.hasMoreBelow(contentHeight: content, viewport: CGRect(x: 0, y: offset, width: 332, height: height))
+        }
+
+        XCTAssertTrue(showsArrow(362, height: 142))
+        XCTAssertFalse(showsArrow(362, height: 534))
+        XCTAssertTrue(showsArrow(362, height: 142, offset: 219))
+        XCTAssertFalse(showsArrow(362, height: 142, offset: 219.75))
+        XCTAssertFalse(showsArrow(362, height: 142, offset: 220))
+        XCTAssertFalse(showsArrow(362, height: 142, offset: 230))
+        XCTAssertFalse(showsArrow(142, height: 142, offset: -12))
+    }
+
     func testRestoreAndReset() async throws {
         let name = "CommitBar.SizeTest.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
